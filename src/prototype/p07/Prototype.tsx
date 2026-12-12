@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
-  analysisContext, analyzeFrame, captureFrame, createResult, edgeContext, guideFrame,
-  locatePaperEdges, maxSegments, overlapPreview,
+  captureFrame, compareOverlap, createResult, guideFrame, inspectReceipt,
+  makeSamplers, maxSegments, overlapPreview,
 } from './images'
 import type { Correction, Shot } from './images'
 import { findOverlap } from './overlap'
@@ -38,6 +38,7 @@ export function Prototype() {
   const [pending, setPending] = useState<Shot | null>(null)
   const [replacement, setReplacement] = useState<number | null>(null)
   const [manual, setManual] = useState<Record<number, number>>({})
+  const [seamDraft, setSeamDraft] = useState<{ index: number; fraction: number } | null>(null)
   const [frameWidth, setFrameWidth] = useState(0.72)
   const [overlayFraction, setOverlayFraction] = useState(0.25)
   const [correction, setCorrection] = useState(defaultCorrection)
@@ -45,15 +46,18 @@ export function Prototype() {
   const [captureError, setCaptureError] = useState('')
   const [copied, setCopied] = useState(false)
   const [guide, setGuide] = useState({ label: '上端と左右を枠に合わせて', status: 'align' })
-  const sampler = useRef<CanvasRenderingContext2D | null>(null)
-  const edgeSampler = useRef<CanvasRenderingContext2D | null>(null)
+  const sampler = useRef<ReturnType<typeof makeSamplers> | null>(null)
   const camera = useCamera(shooting, attempt)
   const { video } = camera
   const frame = useMemo(() => guideFrame(frameWidth), [frameWidth])
   const previous = shots[(replacement ?? shots.length) - 1]
   const overlay = useMemo(() => previous && overlapPreview(previous, overlayFraction), [previous, overlayFraction])
   const seams = useMemo(() => shots.slice(1).map((shot, index) => findOverlap(shots[index].profile, shot.profile)), [shots])
-  const unresolved = seams.some((seam, index) => manual[index] === undefined && !seam.confident)
+  const unresolvedIndex = seams.findIndex((seam, index) => manual[index] === undefined && !seam.confident)
+  const unresolved = unresolvedIndex >= 0
+  const seamImages = useMemo(() => seamDraft
+    ? compareOverlap(shots[seamDraft.index], shots[seamDraft.index + 1], seamDraft.fraction)
+    : null, [shots, seamDraft])
   const result = useMemo(() => {
     if (!shots.length || shooting || pending || unresolved) return {}
     try {
@@ -67,26 +71,21 @@ export function Prototype() {
     if (!shooting || !camera.width) return
     const element = video.current
     if (!element) return
-    const sample = sampler.current ?? analysisContext()
-    const edgeSample = edgeSampler.current ?? edgeContext()
-    sampler.current = sample
-    edgeSampler.current = edgeSample
+    const samplers = sampler.current ?? makeSamplers()
+    sampler.current = samplers
     let goodFrames = 0
     const timer = window.setInterval(() => {
       if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
-      const { brightness, contrast, profile } = analyzeFrame(element, frame, sample)
-      const edges = locatePaperEdges(element, edgeSample)
+      const size = { width: element.videoWidth, height: element.videoHeight }
+      const { brightness, contrast, profile, edges } = inspectReceipt(element, size, frame, samplers)
       let label = ''
       if (brightness < 65) label = 'もう少し明るくして'
       else if (!edges) label = '紙の左右が見えるよう枠に合わせて'
-      else if (Math.abs(edges.center - 0.5) > 0.08) label = '紙を枠の中央に合わせて'
-      else if (edges.fraction > frame.width) label = '少し離して'
-      else if (edges.fraction < frame.width - 0.12) label = '少し近づけて'
-      else if (edges.tilt > 0.07) label = '傾きを直して真上から'
-      else if (Math.abs(edges.center - 0.5) > (frame.width - edges.fraction) / 2) label = '紙を枠の中央に合わせて'
+      else if (edges.fraction > frame.width + 0.02) label = '紙の左右が入るよう少し離して'
+      else if (edges.fraction < frame.width - 0.17) label = '文字が読めるよう少し近づけて'
       else if (contrast < 3) label = '紙を枠に合わせ、ピントを待って'
       else if (previous && !findOverlap(previous.profile, profile).confident) {
-        label = '↓ 前の画像と同じ文字を重ねて'
+        label = '前の画像と同じ文字が少し入るように'
       }
       goodFrames = label ? 0 : goodFrames + 1
       const next = label
@@ -100,6 +99,7 @@ export function Prototype() {
   }, [shooting, camera.width, camera.height, video, frame, previous])
 
   function openCamera(target: number | null = null) {
+    setSeamDraft(null)
     setReplacement(target)
     setCaptureError('')
     setGuide({ label: target !== 0 && shots.length ? '前の画像と同じ文字を重ねて' : '上端と左右を枠に合わせて', status: 'align' })
@@ -111,10 +111,11 @@ export function Prototype() {
     const element = video.current
     if (!element || element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !element.videoWidth) return
     try {
-      const sample = sampler.current ?? analysisContext()
-      sampler.current = sample
-      const { profile } = analyzeFrame(element, frame, sample)
-      setPending(captureFrame(element, frame, profile))
+      const samplers = sampler.current ?? makeSamplers()
+      sampler.current = samplers
+      const size = { width: element.videoWidth, height: element.videoHeight }
+      const { crop, profile } = inspectReceipt(element, size, frame, samplers)
+      setPending(captureFrame(element, crop, profile))
       setShooting(false)
     } catch {
       setCaptureError('画像を取得できませんでした。映像を確認してもう一度撮影してください。')
@@ -144,6 +145,7 @@ export function Prototype() {
     setPending(null)
     setReplacement(null)
     setManual({})
+    setSeamDraft(null)
     setCorrection(defaultCorrection)
     setActualSize(false)
     setCaptureError('')
@@ -198,11 +200,8 @@ export function Prototype() {
               <p role="status">{camera.width ? guide.label : 'カメラを開いています'}</p>
               <button
                 type="button" className="p07-shutter" onClick={capture}
-                disabled={!camera.width || guide.status !== 'ready'} aria-label="撮影"
+                disabled={!camera.width} aria-label="撮影"
               />
-              {camera.width > 0 && guide.status !== 'ready' && (
-                <button type="button" onClick={capture}>手動で撮影</button>
-              )}
             </div>
           )}
           {captureError && <p role="alert">{captureError}</p>}
@@ -236,7 +235,39 @@ export function Prototype() {
       {!shooting && !pending && shots.length > 0 && (
         <>
           <h2>{shots.length > 1 ? '合成結果を確認' : '撮影結果を確認'}</h2>
-          {unresolved && <p role="alert">重なりを確認できない区間があります。撮り直すか、継ぎ目を調整してください。</p>}
+          {unresolved && !seamDraft && (
+            <section className="p07-settings">
+              <p role="alert">区間 {unresolvedIndex + 1} と {unresolvedIndex + 2} の重なりを確認できませんでした。</p>
+              <div className="p07-actions">
+                <button className="p07-primary" type="button" onClick={() => setSeamDraft({
+                  index: unresolvedIndex,
+                  fraction: seams[unresolvedIndex].score >= 0.6 ? seams[unresolvedIndex].fraction : overlayFraction,
+                })}>この継ぎ目を調整</button>
+                <button type="button" onClick={() => openCamera(unresolvedIndex + 1)}>区間 {unresolvedIndex + 2} を撮り直す</button>
+              </div>
+            </section>
+          )}
+          {seamDraft && seamImages && (
+            <fieldset className="p07-settings">
+              <legend>区間 {seamDraft.index + 1} と {seamDraft.index + 2} をつなぐ</legend>
+              <p>同じ文字が同じ高さに並ぶよう、重なりを調整してください。</p>
+              <div className="p07-seam-preview">
+                <figure><figcaption>前の下端</figcaption><ImagePreview canvas={seamImages[0]} label="前の区間の下端" /></figure>
+                <figure><figcaption>次の上端</figcaption><ImagePreview canvas={seamImages[1]} label="次の区間の上端" /></figure>
+              </div>
+              <label>重なり {Math.round(seamDraft.fraction * 100)}%
+                <input type="range" min="0.10" max="0.45" step="0.01" value={seamDraft.fraction}
+                  onChange={(event) => setSeamDraft({ ...seamDraft, fraction: Number(event.target.value) })} />
+              </label>
+              <div className="p07-actions">
+                <button className="p07-primary" type="button" onClick={() => {
+                  setManual({ ...manual, [seamDraft.index]: seamDraft.fraction })
+                  setSeamDraft(null)
+                }}>この継ぎ目を適用</button>
+                <button type="button" onClick={() => setSeamDraft(null)}>キャンセル</button>
+              </div>
+            </fieldset>
+          )}
           {result.error && <p role="alert">{result.error}</p>}
           {result.image && (
             <>
@@ -263,7 +294,7 @@ export function Prototype() {
               </fieldset>
             </>
           )}
-          <details className="p07-settings" open={unresolved || Boolean(result.error)}>
+          <details className="p07-settings" open={Boolean(result.error)}>
             <summary>区間と継ぎ目を確認</summary>
             {shots.map((shot, index) => (
               <div className="p07-section" key={index}>
@@ -273,23 +304,16 @@ export function Prototype() {
                 {index > 0 && (
                   <div className="p07-settings">
                     <p>区間 {index} と {index + 1} の重なり</p>
-                    {manual[index - 1] === undefined ? (
-                      <>
-                        <p>{seams[index - 1].confident ? '自動候補' : '確認待ち'}</p>
-                        <button type="button" onClick={() => setManual({ ...manual, [index - 1]: overlayFraction })}>重なりを手動で調整</button>
-                      </>
-                    ) : (
-                      <>
-                        <label>重なり {Math.round(manual[index - 1] * 100)}%
-                          <input type="range" min="0.10" max="0.45" step="0.01" value={manual[index - 1]}
-                            onChange={(event) => setManual({ ...manual, [index - 1]: Number(event.target.value) })} />
-                        </label>
+                    <button type="button" onClick={() => setSeamDraft({
+                      index: index - 1,
+                      fraction: manual[index - 1] ?? (seams[index - 1].score >= 0.6 ? seams[index - 1].fraction : overlayFraction),
+                    })}>重なりを手動で調整</button>
+                    {manual[index - 1] !== undefined && (
                         <button type="button" onClick={() => {
                           const updated = { ...manual }
                           delete updated[index - 1]
                           setManual(updated)
                         }}>自動候補に戻す</button>
-                      </>
                     )}
                   </div>
                 )}

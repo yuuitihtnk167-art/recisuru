@@ -5,9 +5,10 @@ const maxResultPixels = 10_000_000
 const maxResultHeight = 8192
 
 export type Frame = { left: number; top: number; width: number; height: number }
+export type Crop = Frame & { rotation: number }
 export type Shot = {
   image: HTMLCanvasElement
-  frame: Frame
+  crop: Crop
   profile: Float32Array
   sourceWidth: number
   sourceHeight: number
@@ -32,17 +33,17 @@ export function context2d(canvas: HTMLCanvasElement, options?: CanvasRenderingCo
 }
 
 export function analyzeFrame(
-  video: HTMLVideoElement,
-  frame: Frame,
+  source: HTMLCanvasElement | HTMLVideoElement,
+  crop: Crop,
   context: CanvasRenderingContext2D,
+  original?: { width: number; height: number },
 ) {
-  const { videoWidth, videoHeight } = video
+  const sourceWidth = original?.width ?? (source instanceof HTMLCanvasElement ? source.width : source.videoWidth)
+  const sourceHeight = original?.height ?? (source instanceof HTMLCanvasElement ? source.height : source.videoHeight)
   const width = context.canvas.width
   const height = context.canvas.height
-  context.drawImage(
-    video, frame.left * videoWidth, frame.top * videoHeight,
-    frame.width * videoWidth, frame.height * videoHeight, 0, 0, width, height,
-  )
+  context.clearRect(0, 0, width, height)
+  drawCrop(context, source, sourceWidth, sourceHeight, crop, width, height)
   const pixels = context.getImageData(0, 0, width, height).data
   const profile = new Float32Array(height * 4)
   let brightness = 0
@@ -76,12 +77,38 @@ export function edgeContext() {
   return context2d(makeCanvas(112, 72), { willReadFrequently: true })
 }
 
+export function frameContext() {
+  return context2d(makeCanvas(160, 224), { willReadFrequently: true })
+}
+
+export function sampleCameraFrame(source: CanvasImageSource, context: CanvasRenderingContext2D) {
+  const { width, height } = context.canvas
+  context.drawImage(source, 0, 0, width, height)
+  return context.canvas
+}
+
+export function makeSamplers() {
+  return { frame: frameContext(), edges: edgeContext(), profile: analysisContext() }
+}
+
+export function inspectReceipt(
+  source: CanvasImageSource,
+  size: { width: number; height: number },
+  frame: Frame,
+  samplers: ReturnType<typeof makeSamplers>,
+) {
+  const small = sampleCameraFrame(source, samplers.frame)
+  const edges = locatePaperEdges(small, samplers.edges)
+  const crop = alignCrop(frame, size.width, size.height, edges)
+  return { edges, crop, ...analyzeFrame(small, crop, samplers.profile, size) }
+}
+
 /**
  * Establish a baseline for light paper on a dark surface. Compare averages
  * across several rows so text and folds are less likely to look like edges.
  */
 export function locatePaperEdges(
-  video: HTMLVideoElement,
+  video: CanvasImageSource,
   context: CanvasRenderingContext2D,
 ) {
   const { width, height } = context.canvas
@@ -117,42 +144,103 @@ export function locatePaperEdges(
     return { left: left / width, right: right / width }
   }
 
-  const upper = scanBand(Math.round(height * 0.33))
-  const lower = scanBand(Math.round(height * 0.67))
-  if (!upper || !lower) return null
+  const upperRow = Math.round(height * 0.28)
+  const lowerRow = Math.round(height * 0.72)
+  const upper = scanBand(upperRow)
+  const middle = scanBand(Math.round(height / 2))
+  const lower = scanBand(lowerRow)
+  if (!upper || !middle || !lower) return null
   const left = (upper.left + lower.left) / 2
   const right = (upper.right + lower.right) / 2
-  const tilt = (lower.left + lower.right - upper.left - upper.right) / 2
-  return { center: (left + right) / 2, fraction: right - left, tilt: Math.abs(tilt) }
+  const leftShift = lower.left - upper.left
+  const rightShift = lower.right - upper.right
+  const tilt = (leftShift + rightShift) / 2
+  const span = (lowerRow - upperRow) / height
+  const consistent = Math.abs(leftShift - rightShift) < 0.045
+    && Math.abs(middle.left - left) < 0.025 && Math.abs(middle.right - right) < 0.025
+  return { center: (left + right) / 2, fraction: right - left, tilt, span, consistent }
 }
 
-export function captureFrame(video: HTMLVideoElement, frame: Frame, profile: Float32Array): Shot {
+/** Keep the same crop size across segments. Move and rotate only when the full
+ * crop remains inside the source and the two paper edges agree. */
+export function alignCrop(
+  frame: Frame,
+  videoWidth: number,
+  videoHeight: number,
+  edges: ReturnType<typeof locatePaperEdges>,
+): Crop {
+  const fallback = { ...frame, rotation: 0 }
+  if (!edges?.consistent || edges.fraction < frame.width - 0.17 || edges.fraction > frame.width + 0.01) {
+    return fallback
+  }
+  const rotation = Math.atan2(edges.tilt * videoWidth, edges.span * videoHeight)
+  const cos = Math.cos(rotation)
+  const sin = Math.abs(Math.sin(rotation))
+  const halfWidth = (frame.width * videoWidth * cos + frame.height * videoHeight * sin) / (2 * videoWidth)
+  const halfHeight = (frame.height * videoHeight * cos + frame.width * videoWidth * sin) / (2 * videoHeight)
+  const centerY = frame.top + frame.height / 2
+  if (Math.abs(rotation) > 6 * Math.PI / 180 || edges.center - halfWidth < 0
+    || edges.center + halfWidth > 1 || centerY - halfHeight < 0 || centerY + halfHeight > 1) {
+    return fallback
+  }
+  return { ...frame, left: edges.center - frame.width / 2, rotation }
+}
+
+export function captureFrame(video: HTMLVideoElement, crop: Crop, profile: Float32Array): Shot {
   const start = performance.now()
   const { videoWidth, videoHeight } = video
   const scale = Math.min(1, 1920 / Math.max(videoWidth, videoHeight))
   const image = makeCanvas(Math.round(videoWidth * scale), Math.round(videoHeight * scale))
   context2d(image).drawImage(video, 0, 0, image.width, image.height)
   return {
-    image, frame, profile, sourceWidth: videoWidth, sourceHeight: videoHeight,
+    image, crop, profile, sourceWidth: videoWidth, sourceHeight: videoHeight,
     elapsedMs: performance.now() - start,
   }
 }
 
 function cropSize(shot: Shot) {
-  return { width: shot.image.width * shot.frame.width, height: shot.image.height * shot.frame.height }
+  return { width: shot.image.width * shot.crop.width, height: shot.image.height * shot.crop.height }
 }
 
-export function overlapPreview(shot: Shot, fraction: number) {
+function drawCrop(
+  ctx: CanvasRenderingContext2D,
+  image: CanvasImageSource,
+  imageWidth: number,
+  imageHeight: number,
+  crop: Crop,
+  width: number,
+  height: number,
+) {
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, width, height)
+  ctx.clip()
+  ctx.translate(width / 2, height / 2)
+  ctx.scale(width / (imageWidth * crop.width), height / (imageHeight * crop.height))
+  ctx.rotate(crop.rotation)
+  ctx.drawImage(image, -imageWidth * (crop.left + crop.width / 2), -imageHeight * (crop.top + crop.height / 2),
+    imageWidth, imageHeight)
+  ctx.restore()
+}
+
+function overlapStrip(shot: Shot, fraction: number, side: 'top' | 'bottom') {
   const source = cropSize(shot)
   const width = 360
   const height = Math.max(1, Math.round(width * source.height / source.width * fraction))
   const preview = makeCanvas(width, height)
-  context2d(preview).drawImage(
-    shot.image, shot.image.width * shot.frame.left,
-    shot.image.height * shot.frame.top + source.height * (1 - fraction),
-    source.width, source.height * fraction, 0, 0, width, height,
-  )
-  return preview.toDataURL('image/jpeg', 0.72)
+  const ctx = context2d(preview)
+  const fullHeight = height / fraction
+  ctx.translate(0, side === 'top' ? 0 : height - fullHeight)
+  drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shot.crop, width, fullHeight)
+  return preview
+}
+
+export function overlapPreview(shot: Shot, fraction: number) {
+  return overlapStrip(shot, fraction, 'bottom').toDataURL('image/jpeg', 0.72)
+}
+
+export function compareOverlap(previous: Shot, current: Shot, fraction: number) {
+  return [overlapStrip(previous, fraction, 'bottom'), overlapStrip(current, fraction, 'top')]
 }
 
 export type Correction = { crop: boolean; degrees: number; contrast: boolean }
@@ -187,10 +275,7 @@ export function createResult(shots: Shot[], overlaps: number[], correction: Corr
   ctx.filter = correction.contrast ? 'grayscale(1) contrast(1.25)' : 'none'
   let y = 0
   for (const [index, shot] of shots.entries()) {
-    const source = sources[index]
-    const sourceTop = crop ? shot.frame.top * shot.image.height : 0
-    const sourceLeft = crop ? shot.frame.left * shot.image.width : 0
-    const yScale = source.height / heights[index]
+    const shotCrop = crop ? shot.crop : { left: 0, top: 0, width: 1, height: 1, rotation: 0 }
     const visibleHeight = visibleHeights[index]
 
     // Rotation is for the short-receipt comparison. Keeping its full bounding
@@ -207,13 +292,18 @@ export function createResult(shots: Shot[], overlaps: number[], correction: Corr
       rotation.filter = ctx.filter
       rotation.translate(rotated.width / 2, rotated.height / 2)
       rotation.rotate(radians)
-      rotation.drawImage(shot.image, sourceLeft, sourceTop, source.width, source.height,
-        -width / 2, -height / 2, width, height)
+      rotation.translate(-width / 2, -height / 2)
+      drawCrop(rotation, shot.image, shot.image.width, shot.image.height, shotCrop, width, height)
       return { canvas: rotated, milliseconds: performance.now() - started }
     }
 
-    ctx.drawImage(shot.image, sourceLeft, sourceTop + (trim[index - 1] ?? 0) * yScale,
-      source.width, visibleHeight * yScale, 0, y, width, visibleHeight)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, y, width, visibleHeight)
+    ctx.clip()
+    ctx.translate(0, y - (trim[index - 1] ?? 0))
+    drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shotCrop, width, heights[index])
+    ctx.restore()
     y += visibleHeight
   }
   return { canvas, milliseconds: performance.now() - started }
