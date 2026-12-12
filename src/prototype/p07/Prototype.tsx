@@ -52,7 +52,10 @@ export function Prototype() {
   const frame = useMemo(() => guideFrame(frameWidth), [frameWidth])
   const previous = shots[(replacement ?? shots.length) - 1]
   const overlay = useMemo(() => previous && overlapPreview(previous, overlayFraction), [previous, overlayFraction])
-  const seams = useMemo(() => shots.slice(1).map((shot, index) => findOverlap(shots[index].profile, shot.profile)), [shots])
+  const seams = useMemo(() => shots.slice(1).map((shot, index) => {
+    const previous = shots[index]
+    return findOverlap(previous.profile, shot.profile, { previous: previous.detail, current: shot.detail })
+  }), [shots])
   const unresolvedIndex = seams.findIndex((seam, index) => manual[index] === undefined && !seam.confident)
   const unresolved = unresolvedIndex >= 0
   const seamImages = useMemo(() => seamDraft
@@ -77,14 +80,14 @@ export function Prototype() {
     const timer = window.setInterval(() => {
       if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
       const size = { width: element.videoWidth, height: element.videoHeight }
-      const { brightness, contrast, profile, edges } = inspectReceipt(element, size, frame, samplers)
+      const { brightness, contrast, profile, detail, edges } = inspectReceipt(element, size, frame, samplers)
       let label = ''
       if (brightness < 65) label = 'もう少し明るくして'
       else if (!edges) label = '紙の左右が見えるよう枠に合わせて'
       else if (edges.fraction > frame.width + 0.02) label = '紙の左右が入るよう少し離して'
       else if (edges.fraction < frame.width - 0.17) label = '文字が読めるよう少し近づけて'
       else if (contrast < 3) label = '紙を枠に合わせ、ピントを待って'
-      else if (previous && !findOverlap(previous.profile, profile).confident) {
+      else if (previous && !findOverlap(previous.profile, profile, { previous: previous.detail, current: detail }).confident) {
         label = '前の画像と同じ文字が少し入るように'
       }
       goodFrames = label ? 0 : goodFrames + 1
@@ -114,8 +117,8 @@ export function Prototype() {
       const samplers = sampler.current ?? makeSamplers()
       sampler.current = samplers
       const size = { width: element.videoWidth, height: element.videoHeight }
-      const { crop, profile } = inspectReceipt(element, size, frame, samplers)
-      setPending(captureFrame(element, crop, profile))
+      const { crop, profile, detail } = inspectReceipt(element, size, frame, samplers)
+      setPending(captureFrame(element, crop, profile, detail))
       setShooting(false)
     } catch {
       setCaptureError('画像を取得できませんでした。映像を確認してもう一度撮影してください。')
@@ -155,7 +158,7 @@ export function Prototype() {
   const metrics = [
     `プレビュー開始 ${Math.round(camera.milliseconds)} ms（許可操作を含む）`,
     ...shots.map((shot, index) => `区間 ${index + 1} 元映像 ${shot.sourceWidth}×${shot.sourceHeight}、作業画像 ${shot.image.width}×${shot.image.height}、取得 ${shot.elapsedMs.toFixed(1)} ms`),
-    ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${manual[index] !== undefined ? '手動' : seam.confident ? '自動候補' : '確認待ち'} ${Math.round((manual[index] ?? seam.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}`),
+    ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${manual[index] !== undefined ? '手動' : seam.confident ? '自動候補' : '確認待ち'} ${Math.round((manual[index] ?? seam.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}`),
     ...(result.image ? [`結果 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
     `CanvasのRGBA理論量 ${((shots.reduce((bytes, shot) => bytes + shot.image.width * shot.image.height * 4, 0)
       + (result.image ? result.image.canvas.width * result.image.canvas.height * 4 : 0)) / 1024 ** 2).toFixed(1)} MiB（映像・描画中の複製を除く）`,
@@ -250,7 +253,7 @@ export function Prototype() {
           {seamDraft && seamImages && (
             <fieldset className="p07-settings">
               <legend>区間 {seamDraft.index + 1} と {seamDraft.index + 2} をつなぐ</legend>
-              <p>同じ文字が同じ高さに並ぶよう、重なりを調整してください。</p>
+              <p>同じ文字が同じ高さに並ぶよう調整します。同じ文字が見つからなければ撮り直してください。</p>
               <div className="p07-seam-preview">
                 <figure><figcaption>前の下端</figcaption><ImagePreview canvas={seamImages[0]} label="前の区間の下端" /></figure>
                 <figure><figcaption>次の上端</figcaption><ImagePreview canvas={seamImages[1]} label="次の区間の上端" /></figure>
@@ -264,6 +267,7 @@ export function Prototype() {
                   setManual({ ...manual, [seamDraft.index]: seamDraft.fraction })
                   setSeamDraft(null)
                 }}>この継ぎ目を適用</button>
+                <button type="button" onClick={() => openCamera(seamDraft.index + 1)}>区間 {seamDraft.index + 2} を撮り直す</button>
                 <button type="button" onClick={() => setSeamDraft(null)}>キャンセル</button>
               </div>
             </fieldset>

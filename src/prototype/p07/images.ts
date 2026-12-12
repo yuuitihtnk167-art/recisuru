@@ -1,4 +1,4 @@
-import { analysisRows } from './overlap'
+import { analysisRows, detailColumns } from './overlap'
 
 export const maxSegments = 6
 const maxResultPixels = 10_000_000
@@ -10,6 +10,7 @@ export type Shot = {
   image: HTMLCanvasElement
   crop: Crop
   profile: Float32Array
+  detail: Float32Array
   sourceWidth: number
   sourceHeight: number
   elapsedMs: number
@@ -46,6 +47,7 @@ export function analyzeFrame(
   drawCrop(context, source, sourceWidth, sourceHeight, crop, width, height)
   const pixels = context.getImageData(0, 0, width, height).data
   const profile = new Float32Array(height * 4)
+  const detail = new Float32Array(height * detailColumns)
   let brightness = 0
   let contrast = 0
   for (let y = 0; y < height; y++) {
@@ -57,6 +59,7 @@ export function analyzeFrame(
       if (x > 0) {
         const difference = Math.abs(gray - previousGray)
         profile[y * 4 + Math.floor(x * 4 / width)] += difference * 4 / width
+        detail[y * detailColumns + Math.floor(x * detailColumns / width)] += difference * detailColumns / width
         contrast += difference
       }
       previousGray = gray
@@ -64,6 +67,7 @@ export function analyzeFrame(
   }
   return {
     profile,
+    detail,
     brightness: brightness / (width * height),
     contrast: contrast / ((width - 1) * height),
   }
@@ -126,16 +130,25 @@ export function locatePaperEdges(
     })
 
     const find = (from: number, to: number, direction: 1 | -1) => {
+      const gradient = (x: number) => direction * (columns[x + 1] + columns[x + 2] - columns[x - 1] - columns[x - 2]) / 2
       let best = 20
       let edge: number | null = null
       for (let x = from; x < to; x++) {
-        const difference = direction * (columns[x + 1] + columns[x + 2] - columns[x - 1] - columns[x - 2]) / 2
+        const difference = gradient(x)
         if (difference > best) {
           best = difference
           edge = x
         }
       }
-      return edge
+      if (edge === null) return null
+      let weight = 0
+      let weightedPosition = 0
+      for (let x = Math.max(2, edge - 2); x <= Math.min(width - 3, edge + 2); x++) {
+        const strength = Math.max(0, gradient(x))
+        weightedPosition += (x + 0.5) * strength
+        weight += strength
+      }
+      return weightedPosition / weight
     }
 
     const left = find(2, Math.floor(width * 0.4), 1)
@@ -186,14 +199,14 @@ export function alignCrop(
   return { ...frame, left: edges.center - frame.width / 2, rotation }
 }
 
-export function captureFrame(video: HTMLVideoElement, crop: Crop, profile: Float32Array): Shot {
+export function captureFrame(video: HTMLVideoElement, crop: Crop, profile: Float32Array, detail: Float32Array): Shot {
   const start = performance.now()
   const { videoWidth, videoHeight } = video
   const scale = Math.min(1, 1920 / Math.max(videoWidth, videoHeight))
   const image = makeCanvas(Math.round(videoWidth * scale), Math.round(videoHeight * scale))
   context2d(image).drawImage(video, 0, 0, image.width, image.height)
   return {
-    image, crop, profile, sourceWidth: videoWidth, sourceHeight: videoHeight,
+    image, crop, profile, detail, sourceWidth: videoWidth, sourceHeight: videoHeight,
     elapsedMs: performance.now() - start,
   }
 }

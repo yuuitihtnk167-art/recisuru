@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 
-test('横ずれと傾きがあるダミー映像を25%で自動合成する', async ({ page }) => {
-  await page.addInitScript(() => {
+async function installOffsetCamera(page: Page, nonOverlapping: boolean) {
+  await page.addInitScript(({ nonOverlapping }) => {
     const w = 1080
     const h = 1920
     const sheet = document.createElement('canvas')
@@ -35,32 +36,48 @@ test('横ずれと傾きがあるダミー映像を25%で自動合成する', as
           ctx.fillStyle = '#282828'
           ctx.fillRect(0, 0, w, h)
           ctx.save()
-          if (second) {
+          if (second && !nonOverlapping) {
             ctx.translate(w / 2 + 22, h / 2)
             ctx.rotate(1.2 * Math.PI / 180)
             ctx.translate(-w / 2, -h / 2)
           }
-          ctx.drawImage(sheet, 0, second ? 1181 : 0, w, h, 0, 0, w, h)
+          const top = second ? (nonOverlapping ? 1600 : 1181) : 0
+          ctx.drawImage(sheet, 0, top, w, h, 0, 0, w, h)
           ctx.restore()
           track.requestFrame()
         }, 100)
         return stream
       },
     })
-  })
+  }, { nonOverlapping })
+}
 
+async function captureTwoSegments(page: Page) {
   await page.goto('/?p07=capture')
   await page.getByRole('button', { name: 'カメラを開く' }).click()
   await page.getByRole('button', { name: '撮影', exact: true }).click()
   await page.getByRole('button', { name: '撮影を続ける' }).click()
   await page.getByRole('button', { name: '撮影', exact: true }).click()
   await page.getByRole('button', { name: '撮影を完了' }).click()
+}
+
+test('横ずれと傾きがあるダミー映像を25%で自動合成する', async ({ page }) => {
+  await installOffsetCamera(page, false)
+  await captureTwoSegments(page)
 
   const result = page.getByRole('img', { name: '合成結果', exact: true })
   await expect(result).toBeVisible()
   await expect(result.locator('canvas')).toHaveAttribute('height', '2756')
   await page.getByText('検証記録', { exact: true }).click()
   await expect(page.getByText(/継ぎ目 1 自動候補 25%/)).toBeVisible()
+})
+
+test('見た目の似た明細でも、重なりがなければ合成を保留する', async ({ page }) => {
+  await installOffsetCamera(page, true)
+  await captureTwoSegments(page)
+  await expect(page.getByRole('alert')).toContainText('重なりを確認できません')
+  await expect(page.getByRole('img', { name: '合成結果', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '区間 2 を撮り直す' })).toBeVisible()
 })
 
 test('ダミー映像で長尺を撮影し、継ぎ目の手動調整と区間差し替えができる', async ({ page }) => {
