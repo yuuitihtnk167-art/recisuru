@@ -1,34 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
-  captureFrame, compareOverlap, createResult, guideFrame, inspectReceipt,
-  makeSamplers, maxSegments, overlapPreview,
+  captureFrame, changesPose, createResult, guideFrame, inspectReceipt,
+  makeSamplers, maxSegments, neutralPose, overlapPreview,
 } from './images'
-import type { Correction, Shot } from './images'
+import type { Correction, SeamAdjustment, Shot } from './images'
+import { ImagePreview } from './ImagePreview'
 import { findOverlap } from './overlap'
+import { SeamRecovery } from './SeamRecovery'
 import { useCamera } from './useCamera'
 import './prototype.css'
 
 const defaultCorrection: Correction = { crop: true, degrees: 0, contrast: false }
 
-function ImagePreview({ canvas, label, originalSize = false }: {
-  canvas: HTMLCanvasElement; label: string; originalSize?: boolean
-}) {
-  const container = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const host = container.current
-    if (!host) return
-    host.replaceChildren(canvas)
-    return () => host.replaceChildren()
-  }, [canvas])
-  return (
-    <div
-      className={originalSize ? 'p07-image p07-image--actual' : 'p07-image'}
-      ref={container}
-      role="img"
-      aria-label={label}
-    />
-  )
+function correctionMessage(shot: Shot, cropEnabled: boolean) {
+  if (!cropEnabled) return '枠の切り抜きと自動補正はオフです。'
+  switch (shot.crop.alignment) {
+    case 'edges': return '紙の両端を確認できなかったため、枠のまま切り抜きました。'
+    case 'width': return '紙と枠の幅が合わなかったため、枠のまま切り抜きました。'
+    case 'bounds': return '傾きや位置が補正範囲を超えたため、枠のまま切り抜きました。'
+    case 'checked': {
+      const degrees = Math.abs(shot.crop.rotation) * 180 / Math.PI
+      return degrees >= 0.25
+        ? `紙の位置を合わせ、傾きを約 ${degrees.toFixed(1)}°補正しました。`
+        : '紙の位置に合わせて切り抜きました。傾きは小さく、回転はほとんど加えていません。'
+    }
+  }
 }
 
 export function Prototype() {
@@ -37,12 +34,13 @@ export function Prototype() {
   const [shots, setShots] = useState<Shot[]>([])
   const [pending, setPending] = useState<Shot | null>(null)
   const [replacement, setReplacement] = useState<number | null>(null)
-  const [manual, setManual] = useState<Record<number, number>>({})
-  const [seamDraft, setSeamDraft] = useState<{ index: number; fraction: number } | null>(null)
+  const [manual, setManual] = useState<Partial<Record<number, SeamAdjustment>>>({})
+  const [selectedSeam, setSelectedSeam] = useState<number | null>(null)
   const [frameWidth, setFrameWidth] = useState(0.72)
   const [overlayFraction, setOverlayFraction] = useState(0.25)
   const [correction, setCorrection] = useState(defaultCorrection)
   const [actualSize, setActualSize] = useState(false)
+  const [showOriginal, setShowOriginal] = useState(false)
   const [captureError, setCaptureError] = useState('')
   const [copied, setCopied] = useState(false)
   const [guide, setGuide] = useState({ label: '上端と左右を枠に合わせて', status: 'align' })
@@ -56,11 +54,11 @@ export function Prototype() {
     const previous = shots[index]
     return findOverlap(previous.profile, shot.profile, { previous: previous.detail, current: shot.detail })
   }), [shots])
-  const unresolvedIndex = seams.findIndex((seam, index) => manual[index] === undefined && !seam.confident)
+  const unresolvedIndex = seams.findIndex((seam, index) => !manual[index] && (!seam.confident || changesPose(manual[index - 1])))
   const unresolved = unresolvedIndex >= 0
-  const seamImages = useMemo(() => seamDraft
-    ? compareOverlap(shots[seamDraft.index], shots[seamDraft.index + 1], seamDraft.fraction)
-    : null, [shots, seamDraft])
+  const seamIndex = selectedSeam ?? unresolvedIndex
+  const short = shots.length === 1
+  const autoCorrection = short ? correctionMessage(shots[0], correction.crop) : null
   const result = useMemo(() => {
     if (!shots.length || shooting || pending || unresolved) return {}
     try {
@@ -102,7 +100,7 @@ export function Prototype() {
   }, [shooting, camera.width, camera.height, video, frame, previous])
 
   function openCamera(target: number | null = null) {
-    setSeamDraft(null)
+    setSelectedSeam(null)
     setReplacement(target)
     setCaptureError('')
     setGuide({ label: target !== 0 && shots.length ? '前の画像と同じ文字を重ねて' : '上端と左右を枠に合わせて', status: 'align' })
@@ -131,15 +129,19 @@ export function Prototype() {
       setShots([...shots, pending])
     } else {
       setShots(shots.map((shot, index) => index === replacement ? pending : shot))
-      const adjusted = { ...manual }
-      delete adjusted[replacement - 1]
-      delete adjusted[replacement]
-      setManual(adjusted)
+      discardManualFrom(Math.max(0, replacement - 1))
     }
     setPending(null)
     setReplacement(null)
+    setShowOriginal(false)
     setCopied(false)
     if (continueShooting) openCamera()
+  }
+
+  function discardManualFrom(index: number, adjustment?: SeamAdjustment) {
+    const retained = Object.fromEntries(Object.entries(manual).filter(([key]) => Number(key) < index))
+    setManual(adjustment ? { ...retained, [index]: adjustment } : retained)
+    setSelectedSeam(null)
   }
 
   function reset() {
@@ -148,9 +150,10 @@ export function Prototype() {
     setPending(null)
     setReplacement(null)
     setManual({})
-    setSeamDraft(null)
+    setSelectedSeam(null)
     setCorrection(defaultCorrection)
     setActualSize(false)
+    setShowOriginal(false)
     setCaptureError('')
     setCopied(false)
   }
@@ -158,7 +161,8 @@ export function Prototype() {
   const metrics = [
     `プレビュー開始 ${Math.round(camera.milliseconds)} ms（許可操作を含む）`,
     ...shots.map((shot, index) => `区間 ${index + 1} 元映像 ${shot.sourceWidth}×${shot.sourceHeight}、作業画像 ${shot.image.width}×${shot.image.height}、取得 ${shot.elapsedMs.toFixed(1)} ms`),
-    ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${manual[index] !== undefined ? '手動' : seam.confident ? '自動候補' : '確認待ち'} ${Math.round((manual[index] ?? seam.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}`),
+    ...(autoCorrection ? [autoCorrection] : []),
+    ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${manual[index] ? '手動' : seam.confident && !changesPose(manual[index - 1]) ? '自動候補' : '確認待ち'} ${Math.round((manual[index]?.fraction ?? seam.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}`),
     ...(result.image ? [`結果 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
     `CanvasのRGBA理論量 ${((shots.reduce((bytes, shot) => bytes + shot.image.width * shot.image.height * 4, 0)
       + (result.image ? result.image.canvas.width * result.image.canvas.height * 4 : 0)) / 1024 ** 2).toFixed(1)} MiB（映像・描画中の複製を除く）`,
@@ -238,67 +242,50 @@ export function Prototype() {
       {!shooting && !pending && shots.length > 0 && (
         <>
           <h2>{shots.length > 1 ? '合成結果を確認' : '撮影結果を確認'}</h2>
-          {unresolved && !seamDraft && (
-            <section className="p07-settings">
-              <p role="alert">区間 {unresolvedIndex + 1} と {unresolvedIndex + 2} の重なりを確認できませんでした。</p>
-              <div className="p07-actions">
-                <button className="p07-primary" type="button" onClick={() => setSeamDraft({
-                  index: unresolvedIndex,
-                  fraction: seams[unresolvedIndex].score >= 0.6 ? seams[unresolvedIndex].fraction : overlayFraction,
-                })}>この継ぎ目を調整</button>
-                <button type="button" onClick={() => openCamera(unresolvedIndex + 1)}>区間 {unresolvedIndex + 2} を撮り直す</button>
-              </div>
-            </section>
-          )}
-          {seamDraft && seamImages && (
-            <fieldset className="p07-settings">
-              <legend>区間 {seamDraft.index + 1} と {seamDraft.index + 2} をつなぐ</legend>
-              <p>同じ文字が同じ高さに並ぶよう調整します。同じ文字が見つからなければ撮り直してください。</p>
-              <div className="p07-seam-preview">
-                <figure><figcaption>前の下端</figcaption><ImagePreview canvas={seamImages[0]} label="前の区間の下端" /></figure>
-                <figure><figcaption>次の上端</figcaption><ImagePreview canvas={seamImages[1]} label="次の区間の上端" /></figure>
-              </div>
-              <label>重なり {Math.round(seamDraft.fraction * 100)}%
-                <input type="range" min="0.10" max="0.45" step="0.01" value={seamDraft.fraction}
-                  onChange={(event) => setSeamDraft({ ...seamDraft, fraction: Number(event.target.value) })} />
-              </label>
-              <div className="p07-actions">
-                <button className="p07-primary" type="button" onClick={() => {
-                  setManual({ ...manual, [seamDraft.index]: seamDraft.fraction })
-                  setSeamDraft(null)
-                }}>この継ぎ目を適用</button>
-                <button type="button" onClick={() => openCamera(seamDraft.index + 1)}>区間 {seamDraft.index + 2} を撮り直す</button>
-                <button type="button" onClick={() => setSeamDraft(null)}>キャンセル</button>
-              </div>
-            </fieldset>
+          {seamIndex >= 0 && (
+            <SeamRecovery
+              key={seamIndex} index={seamIndex}
+              previous={shots[seamIndex]} current={shots[seamIndex + 1]}
+              previousAdjustment={manual[seamIndex - 1]}
+              initial={manual[seamIndex] ?? {
+                ...neutralPose,
+                fraction: seams[seamIndex].score >= 0.6 ? seams[seamIndex].fraction : overlayFraction,
+              }}
+              unresolved={unresolvedIndex === seamIndex}
+              onApply={(adjustment) => discardManualFrom(seamIndex, adjustment)}
+              onRetake={() => openCamera(seamIndex + 1)}
+              onCancel={selectedSeam === null ? undefined : () => setSelectedSeam(null)}
+            />
           )}
           {result.error && <p role="alert">{result.error}</p>}
           {result.image && (
             <>
               <div className="p07-actions">
+                {short && (
+                  <>
+                    <button type="button" aria-pressed={showOriginal} onClick={() => setShowOriginal(true)}>補正前</button>
+                    <button type="button" aria-pressed={!showOriginal} onClick={() => setShowOriginal(false)}>補正後</button>
+                  </>
+                )}
                 <button type="button" onClick={() => setActualSize(!actualSize)}>
                   {actualSize ? '幅に合わせる' : '原寸で確認'}
                 </button>
               </div>
-              <ImagePreview canvas={result.image.canvas} label={shots.length > 1 ? '合成結果' : '撮影結果'} originalSize={actualSize} />
-              <fieldset className="p07-settings">
-                <legend>補正の比較</legend>
-                {shots.length === 1 && (
-                  <>
-                    <label><input type="checkbox" checked={correction.crop}
-                      onChange={(event) => setCorrection({ ...correction, crop: event.target.checked })} />枠で切り抜く</label>
-                    <label>傾き {correction.degrees}°
-                      <input type="range" min="-12" max="12" step="0.5" value={correction.degrees}
-                        onChange={(event) => setCorrection({ ...correction, degrees: Number(event.target.value) })} />
-                    </label>
-                  </>
+              {short && <p role="status">{showOriginal ? '撮影時の画像を表示しています。' : autoCorrection}</p>}
+              <ImagePreview canvas={short && showOriginal ? shots[0].image : result.image.canvas}
+                label={short ? (showOriginal ? '補正前の画像' : '補正後の画像') : '合成結果'} originalSize={actualSize} />
+              <details className="p07-settings">
+                <summary>補正を調整</summary>
+                {short && (
+                  <label><input type="checkbox" checked={correction.crop}
+                    onChange={(event) => setCorrection({ ...correction, crop: event.target.checked })} />枠で切り抜く</label>
                 )}
                 <label><input type="checkbox" checked={correction.contrast}
                   onChange={(event) => setCorrection({ ...correction, contrast: event.target.checked })} />白黒とコントラスト補正</label>
-              </fieldset>
+              </details>
             </>
           )}
-          <details className="p07-settings" open={Boolean(result.error)}>
+          {shots.length > 1 && <details className="p07-settings" open={Boolean(result.error)}>
             <summary>区間と継ぎ目を確認</summary>
             {shots.map((shot, index) => (
               <div className="p07-section" key={index}>
@@ -308,22 +295,13 @@ export function Prototype() {
                 {index > 0 && (
                   <div className="p07-settings">
                     <p>区間 {index} と {index + 1} の重なり</p>
-                    <button type="button" onClick={() => setSeamDraft({
-                      index: index - 1,
-                      fraction: manual[index - 1] ?? (seams[index - 1].score >= 0.6 ? seams[index - 1].fraction : overlayFraction),
-                    })}>重なりを手動で調整</button>
-                    {manual[index - 1] !== undefined && (
-                        <button type="button" onClick={() => {
-                          const updated = { ...manual }
-                          delete updated[index - 1]
-                          setManual(updated)
-                        }}>自動候補に戻す</button>
-                    )}
+                    <button type="button" onClick={() => setSelectedSeam(index - 1)}>この継ぎ目を調整</button>
+                    {manual[index - 1] && <button type="button" onClick={() => discardManualFrom(index - 1)}>自動候補に戻す</button>}
                   </div>
                 )}
               </div>
             ))}
-          </details>
+          </details>}
           <details className="p07-settings">
             <summary>検証記録</summary>
             <ul>{metrics.map((line) => <li key={line}>{line}</li>)}</ul>

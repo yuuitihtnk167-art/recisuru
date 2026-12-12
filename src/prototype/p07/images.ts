@@ -6,9 +6,10 @@ const maxResultHeight = 8192
 
 export type Frame = { left: number; top: number; width: number; height: number }
 export type Crop = Frame & { rotation: number }
+type CaptureCrop = Crop & { alignment: 'checked' | 'edges' | 'width' | 'bounds' }
 export type Shot = {
   image: HTMLCanvasElement
-  crop: Crop
+  crop: CaptureCrop
   profile: Float32Array
   detail: Float32Array
   sourceWidth: number
@@ -181,10 +182,11 @@ export function alignCrop(
   videoWidth: number,
   videoHeight: number,
   edges: ReturnType<typeof locatePaperEdges>,
-): Crop {
+): CaptureCrop {
   const fallback = { ...frame, rotation: 0 }
-  if (!edges?.consistent || edges.fraction < frame.width - 0.17 || edges.fraction > frame.width + 0.01) {
-    return fallback
+  if (!edges?.consistent) return { ...fallback, alignment: 'edges' }
+  if (edges.fraction < frame.width - 0.17 || edges.fraction > frame.width + 0.01) {
+    return { ...fallback, alignment: 'width' }
   }
   const rotation = Math.atan2(edges.tilt * videoWidth, edges.span * videoHeight)
   const cos = Math.cos(rotation)
@@ -194,12 +196,12 @@ export function alignCrop(
   const centerY = frame.top + frame.height / 2
   if (Math.abs(rotation) > 6 * Math.PI / 180 || edges.center - halfWidth < 0
     || edges.center + halfWidth > 1 || centerY - halfHeight < 0 || centerY + halfHeight > 1) {
-    return fallback
+    return { ...fallback, alignment: 'bounds' }
   }
-  return { ...frame, left: edges.center - frame.width / 2, rotation }
+  return { ...frame, left: edges.center - frame.width / 2, rotation, alignment: 'checked' }
 }
 
-export function captureFrame(video: HTMLVideoElement, crop: Crop, profile: Float32Array, detail: Float32Array): Shot {
+export function captureFrame(video: HTMLVideoElement, crop: CaptureCrop, profile: Float32Array, detail: Float32Array): Shot {
   const start = performance.now()
   const { videoWidth, videoHeight } = video
   const scale = Math.min(1, 1920 / Math.max(videoWidth, videoHeight))
@@ -236,29 +238,121 @@ function drawCrop(
   ctx.restore()
 }
 
-function overlapStrip(shot: Shot, fraction: number, side: 'top' | 'bottom') {
+export const maxManualOverlap = 0.45
+const previewWidth = 360
+export type SeamAdjustment = { fraction: number; x: number; scale: number; rotation: number }
+export const neutralPose = { x: 0, scale: 1, rotation: 0 }
+type Pose = typeof neutralPose
+
+export function changesPose(pose: Pose | undefined) {
+  return Boolean(pose && (pose.x !== 0 || pose.scale !== 1 || pose.rotation !== 0))
+}
+
+function previewHeight(shot: Shot) {
   const source = cropSize(shot)
-  const width = 360
-  const height = Math.max(1, Math.round(width * source.height / source.width * fraction))
-  const preview = makeCanvas(width, height)
+  return previewWidth * source.height / source.width
+}
+
+function overlapStrip(shot: Shot, height: number, side: 'top' | 'bottom') {
+  const preview = makeCanvas(previewWidth, height)
   const ctx = context2d(preview)
-  const fullHeight = height / fraction
+  const fullHeight = previewHeight(shot)
   ctx.translate(0, side === 'top' ? 0 : height - fullHeight)
-  drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shot.crop, width, fullHeight)
+  drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shot.crop, previewWidth, fullHeight)
   return preview
 }
 
 export function overlapPreview(shot: Shot, fraction: number) {
-  return overlapStrip(shot, fraction, 'bottom').toDataURL('image/jpeg', 0.72)
+  const height = Math.max(1, Math.round(previewHeight(shot) * fraction))
+  return overlapStrip(shot, height, 'bottom').toDataURL('image/jpeg', 0.72)
 }
 
-export function compareOverlap(previous: Shot, current: Shot, fraction: number) {
-  return [overlapStrip(previous, fraction, 'bottom'), overlapStrip(current, fraction, 'top')]
+function drawSegment(ctx: CanvasRenderingContext2D, shot: Shot, width: number, height: number, pose: Pose, top: number) {
+  ctx.save()
+  ctx.translate(width / 2 + pose.x * width, top)
+  ctx.rotate(pose.rotation)
+  ctx.scale(pose.scale, pose.scale)
+  ctx.translate(-width / 2, 0)
+  drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shot.crop, width, height)
+  ctx.restore()
+}
+
+export function compareOverlap(previous: Shot, current: Shot, previousPose: Pose) {
+  const previousHeight = previewHeight(previous)
+  const currentHeight = previewHeight(current)
+  const sharedHeight = Math.min(previousHeight, currentHeight)
+  const height = Math.max(1, Math.round(sharedHeight * maxManualOverlap))
+  const fixed = makeCanvas(previewWidth, height)
+  drawSegment(context2d(fixed), previous, previewWidth, previousHeight, previousPose, height - previousHeight * previousPose.scale)
+  const moving = makeCanvas(previewWidth, Math.ceil(currentHeight))
+  drawSegment(context2d(moving), current, previewWidth, currentHeight, neutralPose, 0)
+  return { fixed, moving, sharedHeight, currentHeight }
+}
+
+export function previewJoin(current: Shot, strips: ReturnType<typeof compareOverlap>, adjustment: SeamAdjustment) {
+  const { width, height } = strips.fixed
+  const cut = Math.round(height - strips.sharedHeight * adjustment.fraction / 2)
+  const canvas = makeCanvas(width, cut * 2)
+  const ctx = context2d(canvas)
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, width, canvas.height)
+  ctx.drawImage(strips.fixed, 0, 0, width, cut, 0, 0, width, cut)
+  ctx.beginPath()
+  ctx.rect(0, cut, width, cut)
+  ctx.clip()
+  drawSegment(ctx, current, width, strips.currentHeight, adjustment, height - strips.sharedHeight * adjustment.fraction)
+  return canvas
 }
 
 export type Correction = { crop: boolean; degrees: number; contrast: boolean }
 
-export function createResult(shots: Shot[], overlaps: number[], correction: Correction) {
+function segmentBounds(width: number, height: number, pose: Pose) {
+  const cos = Math.cos(pose.rotation) * pose.scale
+  const sin = Math.sin(pose.rotation) * pose.scale
+  const corners = [[-width / 2, 0], [width / 2, 0], [-width / 2, height], [width / 2, height]]
+  const x = corners.map(([left, top]) => width / 2 + pose.x * width + left * cos - top * sin)
+  const y = corners.map(([left, top]) => left * sin + top * cos)
+  return { left: Math.min(...x), right: Math.max(...x), top: Math.min(...y), bottom: Math.max(...y) }
+}
+
+function stitchResult(shots: Shot[], overlaps: (number | SeamAdjustment)[], width: number, heights: number[], contrast: boolean) {
+  const poses = [neutralPose, ...overlaps.map((value) => typeof value === 'number' ? neutralPose : value)]
+  const tops = [0]
+  const seams = overlaps.map((value, index) => {
+    const fraction = typeof value === 'number' ? value : value.fraction
+    const trim = Math.round(Math.min(heights[index], heights[index + 1]) * fraction / 2)
+    const nextTop = tops[index] + heights[index] * poses[index].scale - trim * 2
+    tops.push(nextTop)
+    return Math.round(nextTop + trim)
+  })
+  const bounds = heights.map((height, index) => segmentBounds(width, height, poses[index]))
+  const left = Math.floor(Math.min(...bounds.map((b) => b.left)))
+  const right = Math.ceil(Math.max(...bounds.map((b) => b.right)))
+  const top = Math.floor(bounds[0].top)
+  const bottom = Math.ceil(tops.at(-1)! + bounds.at(-1)!.bottom)
+  if (right - left > 1400 || bottom - top > maxResultHeight || (right - left) * (bottom - top) > maxResultPixels) {
+    throw new Error('合成画像が試作の上限を超えました。区間を個別に確認してください。')
+  }
+  const canvas = makeCanvas(right - left, bottom - top)
+  const ctx = context2d(canvas)
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.filter = contrast ? 'grayscale(1) contrast(1.25)' : 'none'
+  for (const [index, shot] of shots.entries()) {
+    const start = seams[index - 1] ?? top
+    const end = seams[index] ?? bottom
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, start - top, canvas.width, end - start)
+    ctx.clip()
+    ctx.translate(-left, -top)
+    drawSegment(ctx, shot, width, heights[index], poses[index], tops[index])
+    ctx.restore()
+  }
+  return canvas
+}
+
+export function createResult(shots: Shot[], overlaps: (number | SeamAdjustment)[], correction: Correction) {
   if (!shots.length || overlaps.length !== shots.length - 1) {
     throw new Error('撮影済みの区間と継ぎ目を確認してください。')
   }
@@ -271,12 +365,11 @@ export function createResult(shots: Shot[], overlaps: number[], correction: Corr
     throw new Error('区間の縦横比が変わりました。同じ持ち方で対象区間を撮り直してください。')
   }
 
-  // Split the shared area at its center to avoid drawing any row twice.
-  const trim = overlaps.map((fraction, index) => {
-    return Math.round(Math.min(heights[index], heights[index + 1]) * fraction / 2)
-  })
-  const visibleHeights = heights.map((height, index) => height - (trim[index - 1] ?? 0) - (trim[index] ?? 0))
-  const height = visibleHeights.reduce((total, section) => total + section, 0)
+  if (shots.length > 1) {
+    const canvas = stitchResult(shots, overlaps, width, heights, correction.contrast)
+    return { canvas, milliseconds: performance.now() - started }
+  }
+  const height = heights[0]
   if (height > maxResultHeight || width * height > maxResultPixels) {
     throw new Error('合成画像が試作の上限を超えました。区間を個別に確認してください。')
   }
@@ -286,10 +379,8 @@ export function createResult(shots: Shot[], overlaps: number[], correction: Corr
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, width, height)
   ctx.filter = correction.contrast ? 'grayscale(1) contrast(1.25)' : 'none'
-  let y = 0
-  for (const [index, shot] of shots.entries()) {
+  for (const shot of shots) {
     const shotCrop = crop ? shot.crop : { left: 0, top: 0, width: 1, height: 1, rotation: 0 }
-    const visibleHeight = visibleHeights[index]
 
     // Rotation is for the short-receipt comparison. Keeping its full bounding
     // box means the captured text stays available at all tested angles.
@@ -310,14 +401,7 @@ export function createResult(shots: Shot[], overlaps: number[], correction: Corr
       return { canvas: rotated, milliseconds: performance.now() - started }
     }
 
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(0, y, width, visibleHeight)
-    ctx.clip()
-    ctx.translate(0, y - (trim[index - 1] ?? 0))
-    drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shotCrop, width, heights[index])
-    ctx.restore()
-    y += visibleHeight
+    drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shotCrop, width, height)
   }
   return { canvas, milliseconds: performance.now() - started }
 }

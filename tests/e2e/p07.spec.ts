@@ -72,12 +72,26 @@ test('横ずれと傾きがあるダミー映像を25%で自動合成する', as
   await expect(page.getByText(/継ぎ目 1 自動候補 25%/)).toBeVisible()
 })
 
+test('短尺の補正前後と適用状態を切り替えて確認できる', async ({ page }) => {
+  await installOffsetCamera(page, false)
+  await page.goto('/?p07=capture')
+  await page.getByRole('button', { name: 'カメラを開く' }).click()
+  await page.getByRole('button', { name: '撮影', exact: true }).click()
+  await page.getByRole('button', { name: '撮影を完了' }).click()
+  await expect(page.getByRole('img', { name: '補正後の画像' })).toBeVisible()
+  await expect(page.getByRole('status')).toContainText('紙の位置に合わせて')
+  await page.getByRole('button', { name: '補正前', exact: true }).click()
+  await expect(page.getByRole('img', { name: '補正前の画像' }).locator('canvas')).toHaveAttribute('width', '1080')
+  await page.getByRole('button', { name: '補正後', exact: true }).click()
+  await expect(page.getByRole('img', { name: '補正後の画像' }).locator('canvas')).toHaveAttribute('width', '778')
+})
+
 test('見た目の似た明細でも、重なりがなければ合成を保留する', async ({ page }) => {
   await installOffsetCamera(page, true)
   await captureTwoSegments(page)
   await expect(page.getByRole('alert')).toContainText('重なりを確認できません')
   await expect(page.getByRole('img', { name: '合成結果', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '区間 2 を撮り直す' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /区間 2 を撮り直す/ })).toBeVisible()
 })
 
 test('ダミー映像で長尺を撮影し、継ぎ目の手動調整と区間差し替えができる', async ({ page }) => {
@@ -127,15 +141,56 @@ test('ダミー映像で長尺を撮影し、継ぎ目の手動調整と区間�
   await page.getByRole('button', { name: '撮影を完了' }).click()
 
   await expect(page.getByRole('alert')).toContainText('重なりを確認できません')
-  await page.getByRole('button', { name: 'この継ぎ目を調整' }).click()
   await expect(page.getByRole('img', { name: '前の区間の下端' })).toBeVisible()
   await expect(page.getByRole('img', { name: '次の区間の上端' })).toBeVisible()
   await expect(page.getByRole('img', { name: '合成結果', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'キャンセル' }).click()
-  await expect(page.getByRole('alert')).toBeVisible()
-  await page.getByRole('button', { name: 'この継ぎ目を調整' }).click()
-  await page.getByRole('button', { name: 'この継ぎ目を適用' }).click()
+
+  const overlay = page.getByRole('group', { name: '継ぎ目の重ね合わせ' })
+  await overlay.scrollIntoViewIfNeeded()
+  const moving = overlay.locator('.p07-seam-moving')
+  const transform = () => moving.getAttribute('style')
+  const initial = await transform()
+  const box = (await overlay.boundingBox())!
+  const x = Math.round(box.x + box.width / 2)
+  const y = Math.round(box.y + box.height / 2)
+  const session = await page.context().newCDPSession(page)
+  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] })
+  await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 20, y: y - 16, id: 1 }] })
+  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect.poll(transform).not.toBe(initial)
+  await page.getByRole('button', { name: '取り消し' }).click()
+  await expect.poll(transform).toBe(initial)
+
+  await session.send('Input.dispatchTouchEvent', {
+    type: 'touchStart', touchPoints: [{ x: x - 32, y, id: 1 }, { x: x + 32, y, id: 2 }],
+  })
+  await session.send('Input.dispatchTouchEvent', {
+    type: 'touchMove', touchPoints: [{ x: x - 43, y: y - 11, id: 1 }, { x: x + 43, y: y + 11, id: 2 }],
+  })
+  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect.poll(transform).not.toBe(initial)
+  await expect.poll(() => moving.evaluate((el) => {
+    const matrix = new DOMMatrix(getComputedStyle(el).transform)
+    return Math.hypot(matrix.a, matrix.b) > 1 && matrix.b > 0
+  })).toBe(true)
+  await page.getByRole('button', { name: '初期状態に戻す' }).click()
+  await expect.poll(transform).toBe(initial)
+  await page.getByRole('button', { name: '取り消し' }).click()
+  await expect.poll(transform).not.toBe(initial)
+  const adjusted = await transform()
+
+  await page.getByRole('button', { name: '継ぎ目をプレビュー' }).click()
+  await expect(page.getByRole('img', { name: '継ぎ目の合成プレビュー' })).toBeVisible()
+  await expect(overlay).toHaveCount(0)
+  await page.getByRole('button', { name: '閲覧用に拡大' }).click()
+  await expect(page.getByRole('img', { name: '合成結果', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '調整に戻る' }).click()
+  await expect.poll(transform).toBe(adjusted)
+  await page.getByRole('button', { name: '継ぎ目をプレビュー' }).click()
+  await page.getByRole('button', { name: '欠け・重複なしで確定' }).click()
   await expect(page.getByRole('img', { name: '合成結果' })).toBeVisible()
+  await expect.poll(() => page.getByRole('img', { name: '合成結果' }).locator('canvas')
+    .evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBeGreaterThan(346)
 
   const section = page.getByText('区間と継ぎ目を確認', { exact: true })
   if (!await page.getByRole('button', { name: '区間 2 を撮り直す' }).isVisible()) await section.click()
@@ -143,7 +198,7 @@ test('ダミー映像で長尺を撮影し、継ぎ目の手動調整と区間�
   await page.getByRole('button', { name: '撮影', exact: true }).click()
   await page.getByRole('button', { name: 'この画像に差し替える' }).click()
   await expect(page.getByRole('alert')).toContainText('重なりを確認できません')
-  await expect(page.getByRole('button', { name: '区間 2 を撮り直す' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /区間 2 を撮り直す/ })).toBeVisible()
 })
 
 test('カメラ権限の拒否を説明し、再試行できる', async ({ page }) => {
