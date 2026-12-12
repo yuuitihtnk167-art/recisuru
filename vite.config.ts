@@ -33,6 +33,6 @@ export default defineConfig({
     }),
   ],
   test: {
-    include: ['tests/unit/**/*.test.tsx'],
+    include: ['tests/unit/**/*.test.ts?(x)'],
   },
 })

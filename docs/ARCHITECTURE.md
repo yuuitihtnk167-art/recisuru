@@ -22,7 +22,7 @@ Obsidian のマスター計画に従って工程を進める。IndexedDB の構�
 | 工程 | 作業 |
 |---|---|
 | P06 | React・TypeScript・Vite、PWA、型検査・テスト、設計文書の参照を用意する。[Issue #1](https://github.com/yuuitihtnk167-art/recisuru/issues/1) |
-| P07 | 撮影ガイド・補正・長尺合成を実機で試作する。[Issue #2](https://github.com/yuuitihtnk167-art/recisuru/issues/2) |
+| P07 | 撮影ガイド・補正・長尺合成を実機で試作する。[Issue #2](https://github.com/yuuitihtnk167-art/recisuru/issues/2)、[Pixel 7 Pro の検証手順](P07_DEVICE_TEST.md) |
 | P08 | 保存・一覧・詳細をダミー画像から実装する。[Issue #3](https://github.com/yuuitihtnk167-art/recisuru/issues/3) |
 | P09〜P11 | 撮影・切り抜き・補正 → 長尺合成 → 取り込み・再編集の順に進める。 |
 | P12〜P14 | 分類・検索 → バックアップ・復元 → 初版の総合テスト・運用の順に進める。 |

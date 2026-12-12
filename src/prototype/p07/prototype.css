@@ -1,0 +1,237 @@
+.p07,
+.p07-sample-page {
+  min-block-size: 100svh;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  background: var(--color-page);
+  color: var(--color-text);
+}
+
+.p07 > *,
+.p07-print-actions {
+  max-inline-size: 40rem;
+  margin-inline: auto;
+}
+
+.p07 button,
+.p07 select,
+.p07-print-actions button,
+.p07-print-actions a {
+  min-block-size: 44px;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.p07 a {
+  color: var(--color-action);
+}
+
+.p07 .p07-primary {
+  display: block;
+  background: var(--color-action);
+  color: var(--color-on-action);
+  font-weight: 650;
+}
+
+.p07-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-block: 1rem;
+}
+
+.p07-settings {
+  display: grid;
+  gap: 0.5rem;
+  margin-block: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+}
+
+.p07-settings summary {
+  min-block-size: 44px;
+  cursor: pointer;
+}
+
+.p07-settings label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-block-size: 44px;
+  gap: 0.5rem;
+}
+
+.p07-section {
+  margin-block: 1rem;
+}
+
+.p07-image {
+  overflow: auto;
+  margin-block: 0.75rem;
+  outline: 1px solid var(--color-border);
+  background: #fff;
+}
+
+.p07-image canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+}
+
+.p07-image--actual {
+  max-block-size: 60svh;
+}
+
+.p07-image--actual canvas {
+  inline-size: auto;
+  max-inline-size: none;
+}
+
+.p07--camera {
+  background: #000;
+  color: #fff;
+  text-align: center;
+}
+
+.p07-camera-header {
+  justify-content: space-between;
+  margin-block: 0 0.5rem;
+}
+
+.p07-video {
+  position: relative;
+  inline-size: min(100%, calc(54svh * var(--ratio)));
+  aspect-ratio: var(--ratio);
+  background: #141414;
+  overflow: hidden;
+}
+
+.p07-video video {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.p07-guide {
+  position: absolute;
+  border: 2px solid #fff;
+  border-radius: 0.25rem;
+  box-shadow: 0 0 0 1px #111;
+  pointer-events: none;
+}
+
+.p07-guide[data-status='adjust'] {
+  border-color: #ffdd63;
+}
+
+.p07-guide[data-status='ready'] {
+  border-color: #81eda1;
+  border-width: 3px;
+}
+
+.p07-overlap {
+  position: absolute;
+  inset: 0 0 auto;
+  border-block-end: 2px dashed #ffdd63;
+  background: #ffdd6333;
+}
+
+.p07-overlap img {
+  inline-size: 100%;
+  block-size: 100%;
+  opacity: 0.45;
+}
+
+.p07-overlap span {
+  position: absolute;
+  inset: 0 auto auto 0;
+  padding: 0 0.25rem;
+  background: #111;
+  font-size: 0.8rem;
+}
+
+.p07-shutter-area > * {
+  margin: 0.5rem auto;
+}
+
+.p07--camera .p07-shutter {
+  display: block;
+  inline-size: 3.5rem;
+  block-size: 3.5rem;
+  border: 4px double #111;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.p07--camera .p07-shutter:disabled {
+  opacity: 0.5;
+}
+
+.p07-paper {
+  box-sizing: border-box;
+  inline-size: 58mm;
+  margin: 1rem auto;
+  padding: 2mm 3mm;
+  border: 0.3mm dashed #aaa;
+  background: #fff;
+  color: #111;
+  font: 9pt/1.35 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.p07-paper--wide {
+  inline-size: 80mm;
+}
+
+.p07-paper h2 {
+  margin: 1mm 0;
+  font-size: 13pt;
+}
+
+.p07-paper p {
+  margin-block: 1.5mm;
+}
+
+.p07-paper ol {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.p07-paper li {
+  display: flex;
+  justify-content: space-between;
+  padding-block: 0.25mm;
+}
+
+.p07-paper-faint {
+  color: #888;
+}
+
+.p07-paper-total {
+  border-block-start: 1px solid #111;
+  text-align: right;
+  font-size: 10pt;
+}
+
+@media print {
+  .p07-print-actions {
+    display: none;
+  }
+
+  .p07-sample-page {
+    background: #fff;
+    padding: 0;
+  }
+
+  .p07-paper {
+    break-inside: avoid;
+    margin: 0 auto;
+  }
+}
