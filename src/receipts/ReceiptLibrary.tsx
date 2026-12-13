@@ -235,6 +235,7 @@ export function ReceiptLibrary() {
     ) : (
       <>
         <div className="receipt-actions receipt-list-controls">
+          <a className="receipt-entry-action" href="?view=capture">レシートを撮影</a>
           <button className="receipt-primary" type="button" onClick={() => { listScroll.current = window.scrollY; setCreating(true) }}>サンプルを登録</button>
           <label className="receipt-sort">並び順<select value={order} disabled={loadingNext}
             onChange={(event) => { listScroll.current = 0; setOrder(event.target.value as SortOrder) }}>

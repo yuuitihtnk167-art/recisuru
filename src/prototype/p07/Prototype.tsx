@@ -22,7 +22,14 @@ type SavedSeam = { adjustment: SeamAdjustment; precedingPose: typeof neutralPose
 type SeamHistory = Partial<Record<number, (SavedSeam | null)[]>>
 type ResolvedSeam = { adjustment: SeamAdjustment; needsReview: boolean; alignmentChanged: boolean }
 
-export function Prototype() {
+export type FinishedCapture = {
+  originals: HTMLCanvasElement[]
+  image: HTMLCanvasElement
+  finish: ReceiptEdit | null
+  seams: SeamAdjustment[]
+}
+
+export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => Promise<string> } = {}) {
   const [shooting, setShooting] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [shots, setShots] = useState<Shot[]>([])
@@ -38,6 +45,10 @@ export function Prototype() {
   const [finishing, setFinishing] = useState(false)
   const [finishEdit, setFinishEdit] = useState<ReceiptEdit | null>(null)
   const [captureError, setCaptureError] = useState('')
+  const [saveError, setSaveError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const leaveCommitted = useRef(false)
   const [copied, setCopied] = useState(false)
   const [guide, setGuide] = useState(initialGuide)
   const [readingHistory, setReadingHistory] = useState<CaptureDiagnostics[]>([])
@@ -93,6 +104,16 @@ export function Prototype() {
   const finished = useMemo(() => finishSource && initialFinish && !finishing
     ? renderReceiptEdit(finishSource, appliedFinish ?? initialFinish) : undefined, [finishSource, initialFinish, appliedFinish, finishing])
   const canFinish = !appliedFinish || Boolean(finishSource && hasImageInReceiptCrop(finishSource, appliedFinish))
+  const hasUnsavedCapture = Boolean(pending) || shots.length > 0
+
+  useEffect(() => {
+    if (!onSave || !hasUnsavedCapture) return
+    function preventLoss(event: BeforeUnloadEvent) {
+      if (!leaveCommitted.current) event.preventDefault()
+    }
+    window.addEventListener('beforeunload', preventLoss)
+    return () => window.removeEventListener('beforeunload', preventLoss)
+  }, [onSave, hasUnsavedCapture])
 
   useEffect(() => {
     if (!shooting || !camera.width) return
@@ -218,6 +239,7 @@ export function Prototype() {
   }
 
   function reset() {
+    if (onSave && hasUnsavedCapture && !window.confirm('保存していない撮影画像を破棄して、新しく撮影しますか？')) return
     setShooting(false)
     setShots([])
     setPending(null)
@@ -230,7 +252,31 @@ export function Prototype() {
     setFinishing(false)
     setFinishEdit(null)
     setCaptureError('')
+    setSaveError('')
     setCopied(false)
+  }
+
+  async function confirmReceipt() {
+    if (!finished || !canFinish || savingRef.current) return
+    if (!onSave) {
+      setSelectedSeam(null)
+      setReceiptComplete(true)
+      return
+    }
+    savingRef.current = true
+    setSaving(true)
+    setSaveError('')
+    try {
+      const destination = await onSave({ originals: shots.map((shot) => shot.image), image: finished,
+        finish: finishEdit, seams: resolvedSeams.map((seam) => seam.adjustment) })
+      leaveCommitted.current = true
+      window.location.replace(destination)
+    } catch {
+      savingRef.current = false
+      leaveCommitted.current = false
+      setSaving(false)
+      setSaveError('保存できませんでした。撮影画像と仕上がりは保持されています。もう一度「レシートを保存」を押してください。')
+    }
   }
 
   const metrics = [
@@ -248,9 +294,11 @@ export function Prototype() {
       + (result.image ? result.image.canvas.width * result.image.canvas.height * 4 : 0)) / 1024 ** 2).toFixed(1)} MiB（映像・描画中の複製を除く）`,
   ]
 
+  if (saving) return <main className="p07"><h1>レシートを撮影</h1><p role="status">レシートを保存しています</p></main>
+
   return (
     <main className={shooting ? 'p07 p07--camera' : 'p07'}>
-      {!shooting && <h1>撮影と合成の試作</h1>}
+      {!shooting && <h1>{onSave ? 'レシートを撮影' : '撮影と合成の試作'}</h1>}
       {shooting && (
         <>
           <header className="p07-actions p07-camera-header">
@@ -319,7 +367,7 @@ export function Prototype() {
       {!shooting && !pending && !shots.length && (
         <>
           <button className="p07-primary" type="button" onClick={() => openCamera()}>カメラを開く</button>
-          <p><a href="?p07=sample">印刷用ダミーレシート</a></p>
+          <p>{onSave ? <a href="?view=receipts">一覧に戻る</a> : <a href="?p07=sample">印刷用ダミーレシート</a>}</p>
         </>
       )}
       {finishing && finishSource && initialFinish && (
@@ -373,6 +421,7 @@ export function Prototype() {
           {finished && (
             <section aria-label="レシート全体の仕上がり">
               {shortResult && !shortResult.outline && !finishEdit && <p role="status">紙の境界が曖昧なため、撮影画像を表示しています。</p>}
+              {saveError && <p role="alert">{saveError}</p>}
               <div className="p07-actions">
                 {!receiptComplete && <button type="button" className="p07-primary" onClick={() => setFinishing(true)}>仕上がりを調整</button>}
                 <button type="button" onClick={() => setActualSize(!actualSize)}>
@@ -387,10 +436,9 @@ export function Prototype() {
               {!canFinish && <p role="alert">仕上がりを調整して、切り抜き枠の中に画像を戻してください。</p>}
               <div className="p07-actions">
                 {receiptComplete ? <button type="button" onClick={() => setReceiptComplete(false)}>調整に戻る</button>
-                  : <button type="button" className="p07-primary" disabled={!canFinish} onClick={() => {
-                    setSelectedSeam(null)
-                    setReceiptComplete(true)
-                  }}>レシート全体を確定</button>}
+                  : <button type="button" className="p07-primary" disabled={!canFinish} onClick={() => void confirmReceipt()}>
+                    {onSave ? 'レシートを保存' : 'レシート全体を確定'}
+                  </button>}
               </div>
             </section>
           )}
@@ -404,7 +452,7 @@ export function Prototype() {
               </div>
             ))}
           </details>}
-          {!short && <details className="p07-settings">
+          {!short && (!onSave || showDiagnostics) && <details className="p07-settings">
             <summary>検証記録</summary>
             <ul>{metrics.map((line) => <li key={line}>{line}</li>)}</ul>
             <button type="button" onClick={async () => {
@@ -419,11 +467,11 @@ export function Prototype() {
           </details>}
           <div className="p07-actions">
             {!short && !receiptComplete && shots.length < maxSegments && <button type="button" onClick={() => openCamera()}>撮影を追加</button>}
-            <button type="button" onClick={reset}>新しい試作を開始</button>
+            <button type="button" onClick={reset}>{onSave ? '新しく撮影' : '新しい試作を開始'}</button>
           </div>
         </>
       )}
-      {!shooting && !pending && (
+      {!shooting && !pending && (!onSave || showDiagnostics) && (
         <details className="p07-settings">
           <summary>試験条件</summary>
           <label>撮影枠の幅

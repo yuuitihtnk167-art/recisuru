@@ -21,6 +21,15 @@
 .receipt-library h2 { font-size: 1.25rem; }
 .receipt-library a { color: var(--color-action); }
 
+.receipt-library .receipt-entry-action {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.45rem;
+}
+
 .receipt-header, .receipt-actions {
   display: flex;
   flex-wrap: wrap;

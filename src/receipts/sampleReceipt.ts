@@ -1,4 +1,5 @@
-import type { AssetDraft, ReceiptDraft, ReceiptFields } from './storage'
+import { encodeReceiptImage, receiptThumbnail } from './receiptImages'
+import type { ReceiptDraft, ReceiptFields } from './storage'
 
 export type SampleLength = 'short' | 'long'
 type SampleIds = { receiptId: string; imageVersionId: string }
@@ -10,13 +11,6 @@ function canvas(width: number, height: number) {
   const context = image.getContext('2d')
   if (!context) throw new Error('サンプル画像を作成できません。')
   return { image, context }
-}
-
-function encode(image: HTMLCanvasElement, role: AssetDraft['role']): Promise<AssetDraft> {
-  return new Promise((resolve, reject) => image.toBlob((blob) => {
-    if (!blob) return reject(new Error('画像を保存できる形式に変換できません。'))
-    resolve({ assetId: crypto.randomUUID(), role, width: image.width, height: image.height, blob })
-  }, 'image/png'))
 }
 
 export async function makeSample(ids: SampleIds, length: SampleLength, fields: ReceiptFields): Promise<ReceiptDraft> {
@@ -41,12 +35,10 @@ export async function makeSample(ids: SampleIds, length: SampleLength, fields: R
     source.context.fillStyle = '#cbd5e1'
     source.context.fillRect(0, 0, 500, height + 20)
     source.context.drawImage(image, 0, top, image.width, height, 10, 10, image.width, height)
-    return encode(source.image, long ? 'segment' : 'original')
+    return encodeReceiptImage(source.image, long ? 'segment' : 'original')
   })
-  const thumbnail = canvas(144, Math.min(144, Math.round(image.height * 0.3)))
-  thumbnail.context.drawImage(image, 0, 0, 480, thumbnail.image.height / 0.3, 0, 0, 144, thumbnail.image.height)
   const [encodedSources, display, thumb] = await Promise.all([
-    Promise.all(sources), encode(image, long ? 'composite' : 'corrected'), encode(thumbnail.image, 'thumbnail'),
+    Promise.all(sources), encodeReceiptImage(image, long ? 'composite' : 'corrected'), receiptThumbnail(image),
   ])
   return { ...ids, fields, sources: encodedSources, display, thumbnail: thumb }
 }
