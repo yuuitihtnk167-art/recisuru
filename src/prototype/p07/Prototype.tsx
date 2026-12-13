@@ -27,6 +27,7 @@ export type FinishedCapture = {
   image: HTMLCanvasElement
   finish: ReceiptEdit | null
   seams: SeamAdjustment[]
+  displayPages?: () => Iterable<HTMLCanvasElement>
 }
 
 export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => Promise<string> } = {}) {
@@ -267,8 +268,10 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
     setSaving(true)
     setSaveError('')
     try {
+      const renderPages = result.image?.renderPages
       const destination = await onSave({ originals: shots.map((shot) => shot.image), image: finished,
-        finish: finishEdit, seams: resolvedSeams.map((seam) => seam.adjustment) })
+        finish: finishEdit, seams: resolvedSeams.map((seam) => seam.adjustment),
+        displayPages: renderPages ? () => renderPages(finishEdit) : undefined })
       leaveCommitted.current = true
       window.location.replace(destination)
     } catch {
@@ -287,8 +290,8 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
       : `、傾き ${angle.toFixed(1)}°、上下の幅差 ${(taper! * 100).toFixed(1)}%、紙端 ${bands} 帯、最大残差 ${(error! * 100).toFixed(1)}%`}`),
     ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${resolvedSeams[index].needsReview ? '確認待ち'
       : manual[index]?.at(-1) ? '手動' : '自動候補'} ${Math.round((resolvedSeams[index].needsReview && !manual[index]?.at(-1)
-      ? seam.fraction : resolvedSeams[index].adjustment.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}`),
-    ...(result.image ? [`結果 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
+      ? seam.fraction : resolvedSeams[index].adjustment.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}${seam.compensated ? '、明暗差を補正して照合' : ''}`),
+    ...(result.image ? [`結果 ${result.image.outputSize.width}×${result.image.outputSize.height}、確認表示 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
     `CanvasのRGBA理論量 ${((shots.reduce((bytes, shot) => bytes + shot.image.width * shot.image.height * 4, 0)
       + stitchShots.reduce((bytes, shot, index) => bytes + (shot.image === shots[index].image ? 0 : shot.image.width * shot.image.height * 4), 0)
       + (result.image ? result.image.canvas.width * result.image.canvas.height * 4 : 0)) / 1024 ** 2).toFixed(1)} MiB（映像・描画中の複製を除く）`,
@@ -430,6 +433,7 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
                 {short && !receiptComplete && <button type="button" onClick={() => openCamera(0)}>撮り直す</button>}
               </div>
               <ImagePreview canvas={finished} label={short ? 'レシートの仕上がり' : '合成結果'} originalSize={actualSize} />
+              {result.image?.renderPages && <p>確認画面では縮小表示しています。保存後は画像を縦につなげて原寸の情報を確認できます。</p>}
               {!receiptComplete && reviewingReceipt && unresolved && (
                 <p role="status">確認が必要な継ぎ目を含んでいます。文字の欠けや重複を全体で確認してください。</p>
               )}

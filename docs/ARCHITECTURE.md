@@ -16,6 +16,7 @@ Obsidian のマスター計画に従って工程を進める。IndexedDB の構�
 - `src/shared/ui/` は共通の UI とテーマを所有する。
 - `src/receipts/` は保存・一覧・詳細を所有する。管理情報、画像版、画像、更新番号を IndexedDB の単一トランザクションで更新する。一覧は購入日索引から段階取得し、閲覧用画像は詳細で読み出す。P08 は起動画面の「レシート一覧」からダミーの短尺・長尺を登録して検証する。
 - P09 は起動画面・一覧の「レシートを撮影」から、試作で検証したカメラと仕上がり調整を開く。確定した画像を原本・仕上がり・サムネイルの候補として保存層に渡し、トランザクションの成功後に詳細へ進む。
+- P10 は長尺が単一キャンバスの描画上限を超える場合に、縮小した確認画像で編集し、保存時は同じ調整を原寸の縦分割画像に反映する。詳細は保存した表示画像IDの順に、スクロール位置の近くにある画像を読み込む。
 - 画面、画像処理、保存、バックアップは機能を実装する工程で分ける。保存は IndexedDB、Service Worker のキャッシュはアプリの配信資産に使う。
 - `vite.config.ts` で本番向けの PWA マニフェストと Service Worker を生成する。開発サーバーでは Service Worker を無効にし、本番ビルドをローカルでプレビューして検証する。更新版は利用中のタブを強制再読み込みしない。
 
@@ -26,7 +27,7 @@ Obsidian のマスター計画に従って工程を進める。IndexedDB の構�
 | P06 | React・TypeScript・Vite、PWA、型検査・テスト、設計文書の参照を用意する。[Issue #1](https://github.com/yuuitihtnk167-art/recisuru/issues/1) |
 | P07 | 撮影ガイド・補正・長尺合成を実機で試作する。[Issue #2](https://github.com/yuuitihtnk167-art/recisuru/issues/2)、[Pixel 7 Pro の検証手順](P07_DEVICE_TEST.md) |
 | P08 | 保存・一覧・詳細をダミー画像から実装する。[Issue #3](https://github.com/yuuitihtnk167-art/recisuru/issues/3) |
-| P09〜P11 | 撮影・切り抜き・補正 → 長尺合成 → 取り込み・再編集の順に進める。 |
+| P09〜P11 | 撮影・切り抜き・補正（[Issue #4](https://github.com/yuuitihtnk167-art/recisuru/issues/4)）→ 長尺合成（[Issue #5](https://github.com/yuuitihtnk167-art/recisuru/issues/5)）→ 取り込み・再編集の順に進める。 |
 | P12〜P14 | 分類・検索 → バックアップ・復元 → 初版の総合テスト・運用の順に進める。 |
 
 配信先、認証、画像処理方式、Drive 直接連携の判断は開発マスター計画に従う。

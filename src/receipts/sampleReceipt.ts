@@ -40,5 +40,5 @@ export async function makeSample(ids: SampleIds, length: SampleLength, fields: R
   const [encodedSources, display, thumb] = await Promise.all([
     Promise.all(sources), encodeReceiptImage(image, long ? 'composite' : 'corrected'), receiptThumbnail(image),
   ])
-  return { ...ids, fields, sources: encodedSources, display, thumbnail: thumb }
+  return { ...ids, fields, sources: encodedSources, display: [display], thumbnail: thumb }
 }

@@ -10,7 +10,13 @@ async function prepareCapture(input: FinishedCapture): Promise<ReceiptDraft> {
   const sources: AssetDraft[] = []
   // Bound concurrent encoders when several full-size original frames are held.
   for (const image of input.originals) sources.push(await encodeReceiptImage(image, long ? 'segment' : 'original'))
-  const display = await encodeReceiptImage(input.image, long ? 'composite' : 'corrected')
+  const display: AssetDraft[] = []
+  if (input.displayPages) {
+    for (const page of input.displayPages()) {
+      try { display.push(await encodeReceiptImage(page, 'composite')) }
+      finally { page.width = page.height = 1 }
+    }
+  } else display.push(await encodeReceiptImage(input.image, long ? 'composite' : 'corrected'))
   const thumbnail = await receiptThumbnail(input.image)
   return {
     receiptId: crypto.randomUUID(), imageVersionId: crypto.randomUUID(),

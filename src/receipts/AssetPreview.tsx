@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { getAsset } from './storage'
 import type { Receipt } from './storage'
 
-export function AssetPreview({ receipt, assetId, label, thumbnail = false }: {
+export function AssetPreview({ receipt, assetId, label, thumbnail = false, reserve }: {
   receipt: Receipt
   assetId: string | null
   label: string
   thumbnail?: boolean
+  reserve?: { width: number; height: number }
 }) {
   const host = useRef<HTMLDivElement>(null)
-  const [nearby, setNearby] = useState(!thumbnail)
+  const [nearby, setNearby] = useState(!thumbnail && !reserve)
   const [image, setImage] = useState<{ url: string; width: number; height: number }>()
   const [error, setError] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -49,7 +50,8 @@ export function AssetPreview({ receipt, assetId, label, thumbnail = false }: {
   }, [receipt, assetId, nearby, attempt])
 
   return (
-    <div ref={host} className={thumbnail ? 'receipt-thumbnail' : 'receipt-asset'}>
+    <div ref={host} className={thumbnail ? 'receipt-thumbnail' : 'receipt-asset'}
+      style={reserve && (!image || error) ? { aspectRatio: `${reserve.width} / ${reserve.height}` } : undefined}>
       {error || !assetId ? (
         thumbnail ? <span aria-hidden="true">画像なし</span> : <>
           <p role="status">画像を読み込めません。</p>

@@ -1,5 +1,7 @@
-import { analysisRows, detailColumns, findOverlap } from './overlap'
+import { analysisRows, confirmCompensatedOverlap, detailColumns, findOverlap } from './overlap'
 import type { PaperCorners } from './paperOutline'
+import { applyReceiptEdit, initialReceiptEdit, scaleReceiptEdit } from './receiptGeometry'
+import type { ReceiptEdit } from './receiptGeometry'
 
 export const maxSegments = 6
 const maxResultPixels = 10_000_000
@@ -55,7 +57,7 @@ export function analyzeFrame(
   return analyzePixels(context)
 }
 
-function analyzePixels(context: CanvasRenderingContext2D) {
+function analyzePixels(context: CanvasRenderingContext2D, compensateExposure = false) {
   const { width, height } = context.canvas
   const pixels = context.getImageData(0, 0, width, height).data
   const profile = new Float32Array(height * 4)
@@ -70,8 +72,10 @@ function analyzePixels(context: CanvasRenderingContext2D) {
       brightness += gray
       if (x > 0) {
         const difference = Math.abs(gray - previousGray)
-        profile[y * 4 + Math.floor(x * 4 / width)] += difference * 4 / width
-        detail[y * detailColumns + Math.floor(x * detailColumns / width)] += difference * detailColumns / width
+        const strength = compensateExposure
+          ? difference * 200 / Math.max(80, gray, previousGray) : difference
+        profile[y * 4 + Math.floor(x * 4 / width)] += strength * 4 / width
+        detail[y * detailColumns + Math.floor(x * detailColumns / width)] += strength * detailColumns / width
         contrast += difference
       }
       previousGray = gray
@@ -448,10 +452,10 @@ export function compareSegments(previous: Shot, current: Shot) {
   const first = segmentSize(previous, width)
   const second = segmentSize(current, width)
   const sharedHeight = Math.min(first.height, second.height)
-  function read(shot: Shot, size: SegmentSize, top: number) {
+  function read(shot: Shot, size: SegmentSize, top: number, compensate = false) {
     context.clearRect(0, 0, width, analysisRows)
     context.save()
-    if (previous.rectified || current.rectified) {
+    if (compensate || previous.rectified || current.rectified) {
       // Paper coordinates set the horizontal alignment. Score the print away
       // from the long, high-contrast outer edges of the paper.
       context.translate(-width * 0.125, 0)
@@ -459,11 +463,13 @@ export function compareSegments(previous: Shot, current: Shot) {
     } else context.scale(1, analysisRows / sharedHeight)
     drawSegment(context, shot, width, size, neutralPose, top)
     context.restore()
-    return analyzePixels(context)
+    return analyzePixels(context, compensate)
   }
   const bottom = read(previous, first, sharedHeight - first.height)
   const top = read(current, second, 0)
-  return findOverlap(bottom.profile, top.profile, { previous: bottom.detail, current: top.detail })
+  const match = findOverlap(bottom.profile, top.profile, { previous: bottom.detail, current: top.detail })
+  if (match.confident || previous.reviewSeam || current.reviewSeam) return match
+  return confirmCompensatedOverlap(match, read(previous, first, sharedHeight - first.height, true), read(current, second, 0, true))
 }
 
 export function previewJoin(current: Shot, strips: ReturnType<typeof compareOverlap>, adjustment: SeamAdjustment) {
@@ -498,7 +504,9 @@ function segmentBounds(viewWidth: number, size: SegmentSize, pose: Pose, area?: 
   return { left: Math.min(...x), right: Math.max(...x), top: Math.min(...y), bottom: Math.max(...y) }
 }
 
-function stitchResult(shots: Shot[], overlaps: (number | SeamAdjustment)[], width: number): HTMLCanvasElement {
+type StitchPlan = { width: number; height: number; draw: (ctx: CanvasRenderingContext2D) => void }
+
+function stitchPlan(shots: Shot[], overlaps: (number | SeamAdjustment)[], width: number): StitchPlan {
   const sizes = shots.map((shot) => segmentSize(shot, width))
   const poses = [neutralPose, ...overlaps.map((value) => typeof value === 'number' ? neutralPose : value)]
   const tops = [0]
@@ -525,27 +533,45 @@ function stitchResult(shots: Shot[], overlaps: (number | SeamAdjustment)[], widt
   if (right - left > 1400) {
     // Keep the confirmed relative scale and the whole paper when a rotated or
     // enlarged segment is wider than the output canvas.
-    return stitchResult(shots, overlaps, width * 1398 / (right - left))
+    return stitchPlan(shots, overlaps, width * 1398 / (right - left))
   }
-  if (bottom - top > maxResultHeight || (right - left) * (bottom - top) > maxResultPixels) {
-    throw new Error('合成画像が試作の上限を超えました。区間を個別に確認してください。')
-  }
-  const canvas = makeCanvas(right - left, bottom - top)
+  if (right <= left || bottom <= top) throw new Error('合成範囲を確認してください。')
+  return { width: right - left, height: bottom - top, draw(ctx) {
+    for (const [index, shot] of shots.entries()) {
+      const start = seams[index - 1] ?? top
+      const end = seams[index] ?? bottom
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, start - top, right - left, end - start)
+      ctx.clip()
+      ctx.translate(-left, -top)
+      drawSegment(ctx, shot, width, sizes[index], poses[index], tops[index], areas[index])
+      ctx.restore()
+    }
+  } }
+}
+
+function whiteCanvas(width: number, height: number) {
+  const canvas = makeCanvas(width, height)
   const ctx = context2d(canvas)
   ctx.fillStyle = '#fff'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  for (const [index, shot] of shots.entries()) {
-    const start = seams[index - 1] ?? top
-    const end = seams[index] ?? bottom
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(0, start - top, canvas.width, end - start)
-    ctx.clip()
-    ctx.translate(-left, -top)
-    drawSegment(ctx, shot, width, sizes[index], poses[index], tops[index], areas[index])
-    ctx.restore()
+  ctx.fillRect(0, 0, width, height)
+  return { canvas, ctx }
+}
+
+function* renderStitchPages(plan: StitchPlan, relative: ReceiptEdit | null) {
+  const edit = relative ? scaleReceiptEdit(relative, plan.width, plan.height) : initialReceiptEdit(plan)
+  const { rect } = edit
+  const width = Math.max(1, Math.round(rect.right - rect.left))
+  const height = Math.max(1, Math.round(rect.bottom - rect.top))
+  const pageLimit = Math.min(4096, Math.floor(maxResultPixels / width))
+  for (let y = 0; y < height; y += pageLimit) {
+    const { canvas, ctx } = whiteCanvas(width, Math.min(pageLimit, height - y))
+    ctx.translate(0, -y)
+    applyReceiptEdit(ctx, plan, edit)
+    plan.draw(ctx)
+    yield canvas
   }
-  return canvas
 }
 
 export function createResult(shots: Shot[], overlaps: (number | SeamAdjustment)[]) {
@@ -554,6 +580,14 @@ export function createResult(shots: Shot[], overlaps: (number | SeamAdjustment)[
   }
   const started = performance.now()
   const width = Math.min(1400, ...shots.map((shot) => Math.round(segmentSourceWidth(shot))))
-  const canvas = stitchResult(shots, overlaps, width)
-  return { canvas, milliseconds: performance.now() - started }
+  const plan = stitchPlan(shots, overlaps, width)
+  const scale = Math.min(1, maxResultHeight / plan.height, Math.sqrt(maxResultPixels / (plan.width * plan.height)))
+  const { canvas, ctx } = whiteCanvas(Math.max(1, Math.floor(plan.width * scale)), Math.max(1, Math.floor(plan.height * scale)))
+  ctx.scale(canvas.width / plan.width, canvas.height / plan.height)
+  plan.draw(ctx)
+  return {
+    canvas, milliseconds: performance.now() - started,
+    outputSize: { width: plan.width, height: plan.height },
+    renderPages: scale < 1 ? (edit: ReceiptEdit | null) => renderStitchPages(plan, edit) : undefined,
+  }
 }
