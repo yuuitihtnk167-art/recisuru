@@ -2,6 +2,8 @@ import { Prototype } from '../prototype/p07/Prototype'
 import { Sample } from '../prototype/p07/Sample'
 import { CaptureReceipt } from '../receipts/CaptureReceipt'
 import { ReceiptLibrary } from '../receipts/ReceiptLibrary'
+import { EditReceipt } from '../receipts/EditReceipt'
+import { ImportReceipt } from '../receipts/ImportReceipt'
 import { officialName } from './identity'
 
 export function App() {
@@ -11,6 +13,8 @@ export function App() {
   if (prototype === 'sample') return <Sample wide={params.has('wide')} short={params.has('short')} />
   if (params.get('view') === 'receipts') return <ReceiptLibrary />
   if (params.get('view') === 'capture') return <CaptureReceipt />
+  if (params.get('view') === 'edit') return <EditReceipt id={params.get('receipt') ?? ''} />
+  if (params.get('view') === 'import') return <ImportReceipt />
 
   return (
     <main className="launch">
@@ -18,6 +22,7 @@ export function App() {
         <h1>{officialName}</h1>
         <p>バージョン {__APP_VERSION__}</p>
         <a className="receipt-entry" href="?view=capture">レシートを撮影</a>{' '}
+        <a className="receipt-entry" href="?view=import">画像を取り込む</a>{' '}
         <a className="receipt-entry" href="?view=receipts">レシート一覧</a>
       </div>
     </main>

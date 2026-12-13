@@ -21,7 +21,7 @@ async function prepareCapture(input: FinishedCapture): Promise<ReceiptDraft> {
   return {
     receiptId: crypto.randomUUID(), imageVersionId: crypto.randomUUID(),
     fields: { purchaseDate: null, merchant: null, memo: null, totalYen: null },
-    sources, display, thumbnail, recipe: { kind: 'capture', finish: input.finish, seams: input.seams },
+    sources, display, thumbnail, recipe: { kind: 'capture', guideWidth: input.guideWidth, finish: input.finish, seams: input.seams },
   }
 }
 

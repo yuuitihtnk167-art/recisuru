@@ -188,6 +188,10 @@ function evaluate(
   return { mode, blocker, notice, leadingBlocker, leadingNotice, readings, outline: corners, reviewSeam, useFullFrame }
 }
 
+export function inspectSavedFrame(inspected: ReturnType<typeof inspectReceipt>, frame: Frame, aspect: number) {
+  return evaluate(inspected, frame, aspect, 'long', false, null, null)
+}
+
 export function createQualityCheck(record = false) {
   const motionContext = context2d(makeCanvas(48, 64), { willReadFrequently: true })
   let previous: Uint8Array | null = null

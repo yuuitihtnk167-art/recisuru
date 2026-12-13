@@ -656,7 +656,7 @@ function whiteCanvas(width: number, height: number) {
   return { canvas, ctx }
 }
 
-function* renderStitchPages(plan: StitchPlan, relative: ReceiptEdit | null) {
+export function* renderStitchPages(plan: StitchPlan, relative: ReceiptEdit | null) {
   const edit = relative ? scaleReceiptEdit(relative, plan.width, plan.height) : initialReceiptEdit(plan)
   const { rect } = edit
   const width = Math.max(1, Math.round(rect.right - rect.left))
@@ -678,12 +678,16 @@ export function createResult(shots: Shot[], overlaps: (number | SeamAdjustment)[
   const started = performance.now()
   const width = Math.min(1400, ...shots.map((shot) => Math.round(segmentSourceWidth(shot))))
   const plan = stitchPlan(shots, overlaps, width)
-  const scale = Math.min(1, maxResultHeight / plan.height, Math.sqrt(maxResultPixels / (plan.width * plan.height)))
+  return previewPlan(plan, started)
+}
+
+export function previewPlan(plan: StitchPlan, started = performance.now()) {
+  const scale = Math.min(1, maxResultHeight / Math.max(plan.width, plan.height), Math.sqrt(maxResultPixels / (plan.width * plan.height)))
   const { canvas, ctx } = whiteCanvas(Math.max(1, Math.floor(plan.width * scale)), Math.max(1, Math.floor(plan.height * scale)))
   ctx.scale(canvas.width / plan.width, canvas.height / plan.height)
   plan.draw(ctx)
   return {
-    canvas, milliseconds: performance.now() - started,
+    canvas, plan, milliseconds: performance.now() - started,
     outputSize: { width: plan.width, height: plan.height },
     renderPages: scale < 1 ? (edit: ReceiptEdit | null) => renderStitchPages(plan, edit) : undefined,
   }

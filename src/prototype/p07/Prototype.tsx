@@ -24,6 +24,7 @@ type SeamHistory = Partial<Record<number, (SavedSeam | null)[]>>
 type ResolvedSeam = { adjustment: SeamAdjustment; needsReview: boolean; alignmentChanged: boolean }
 
 export type FinishedCapture = {
+  guideWidth: number
   originals: HTMLCanvasElement[]
   image: HTMLCanvasElement
   finish: ReceiptEdit | null
@@ -278,7 +279,7 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
     setSaveError('')
     try {
       const renderPages = result.image?.renderPages
-      const destination = await onSave({ originals: shots.map((shot) => shot.image), image: finished,
+      const destination = await onSave({ originals: shots.map((shot) => shot.image), image: finished, guideWidth: frameWidth,
         finish: finishEdit, seams: resolvedSeams.map((seam) => seam.adjustment),
         displayPages: renderPages ? () => renderPages(finishEdit) : undefined })
       leaveCommitted.current = true
