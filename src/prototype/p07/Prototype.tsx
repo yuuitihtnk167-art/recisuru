@@ -1,32 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
+import { createQualityCheck, initialGuide } from './captureQuality'
+import type { CaptureDiagnostics } from './captureQuality'
 import {
-  captureFrame, changesPose, createResult, guideFrame, inspectReceipt,
-  makeSamplers, maxSegments, neutralPose, overlapPreview,
+  analyzeFrame, captureFrame, changesPose, compareSegments, createResult, guideFrame,
+  initialSeamAdjustment, makeSamplers, maxManualOverlap, maxSegments, measurePaperWidth, minManualOverlap,
+  neutralPose, overlapPreview, rebaseSeamAdjustment, segmentSourceWidth,
 } from './images'
-import type { Correction, SeamAdjustment, Shot } from './images'
+import type { SeamAdjustment, Shot } from './images'
 import { ImagePreview } from './ImagePreview'
-import { findOverlap } from './overlap'
+import { QualityDiagnostics, recentReadingLimit } from './QualityDiagnostics'
+import { hasImageInReceiptCrop, initialReceiptEdit, ReceiptEditor, renderReceiptEdit, scaleReceiptEdit } from './ReceiptEditor'
+import type { ReceiptEdit } from './ReceiptEditor'
 import { SeamRecovery } from './SeamRecovery'
+import { useShortReceipt } from './ShortReceipt'
 import { useCamera } from './useCamera'
 import './prototype.css'
 
-const defaultCorrection: Correction = { crop: true, degrees: 0, contrast: false }
-
-function correctionMessage(shot: Shot, cropEnabled: boolean) {
-  if (!cropEnabled) return '枠の切り抜きと自動補正はオフです。'
-  switch (shot.crop.alignment) {
-    case 'edges': return '紙の両端を確認できなかったため、枠のまま切り抜きました。'
-    case 'width': return '紙と枠の幅が合わなかったため、枠のまま切り抜きました。'
-    case 'bounds': return '傾きや位置が補正範囲を超えたため、枠のまま切り抜きました。'
-    case 'checked': {
-      const degrees = Math.abs(shot.crop.rotation) * 180 / Math.PI
-      return degrees >= 0.25
-        ? `紙の位置を合わせ、傾きを約 ${degrees.toFixed(1)}°補正しました。`
-        : '紙の位置に合わせて切り抜きました。傾きは小さく、回転はほとんど加えていません。'
-    }
-  }
-}
+type SavedSeam = { adjustment: SeamAdjustment; precedingPose: typeof neutralPose }
+type SeamHistory = Partial<Record<number, (SavedSeam | null)[]>>
+type ResolvedSeam = { adjustment: SeamAdjustment; needsReview: boolean; alignmentChanged: boolean }
 
 export function Prototype() {
   const [shooting, setShooting] = useState(false)
@@ -34,89 +27,146 @@ export function Prototype() {
   const [shots, setShots] = useState<Shot[]>([])
   const [pending, setPending] = useState<Shot | null>(null)
   const [replacement, setReplacement] = useState<number | null>(null)
-  const [manual, setManual] = useState<Partial<Record<number, SeamAdjustment>>>({})
-  const [selectedSeam, setSelectedSeam] = useState<number | null>(null)
+  const [manual, setManual] = useState<SeamHistory>({})
+  const [selectedSeam, setSelectedSeam] = useState<number | null>()
+  const [reviewingReceipt, setReviewingReceipt] = useState(false)
+  const [receiptComplete, setReceiptComplete] = useState(false)
   const [frameWidth, setFrameWidth] = useState(0.72)
   const [overlayFraction, setOverlayFraction] = useState(0.25)
-  const [correction, setCorrection] = useState(defaultCorrection)
   const [actualSize, setActualSize] = useState(false)
-  const [showOriginal, setShowOriginal] = useState(false)
+  const [finishing, setFinishing] = useState(false)
+  const [finishEdit, setFinishEdit] = useState<ReceiptEdit | null>(null)
   const [captureError, setCaptureError] = useState('')
   const [copied, setCopied] = useState(false)
-  const [guide, setGuide] = useState({ label: '上端と左右を枠に合わせて', status: 'align' })
-  const sampler = useRef<ReturnType<typeof makeSamplers> | null>(null)
+  const [guide, setGuide] = useState(initialGuide)
+  const [readingHistory, setReadingHistory] = useState<CaptureDiagnostics[]>([])
+  const [stale, setStale] = useState(false)
+  const [livePaperWidth, setLivePaperWidth] = useState<number>()
+  const showDiagnostics = new URLSearchParams(window.location.search).get('diagnostics') === '1'
+  const quality = useRef<{ check: ReturnType<typeof createQualityCheck>; samplers: ReturnType<typeof makeSamplers> } | null>(null)
   const camera = useCamera(shooting, attempt)
   const { video } = camera
   const frame = useMemo(() => guideFrame(frameWidth), [frameWidth])
+  const captureMode = shots.length === 0 || (shots.length === 1 && replacement === 0) ? 'auto' : 'long'
   const previous = shots[(replacement ?? shots.length) - 1]
-  const overlay = useMemo(() => previous && overlapPreview(previous, overlayFraction), [previous, overlayFraction])
-  const seams = useMemo(() => shots.slice(1).map((shot, index) => {
-    const previous = shots[index]
-    return findOverlap(previous.profile, shot.profile, { previous: previous.detail, current: shot.detail })
-  }), [shots])
-  const unresolvedIndex = seams.findIndex((seam, index) => !manual[index] && (!seam.confident || changesPose(manual[index - 1])))
+  const overlay = useMemo(() => previous && overlapPreview(previous), [previous])
+  const overlayWidth = previous && overlay && 100 * overlay.sourceWidth * (
+    livePaperWidth && previous.paperWidth ? livePaperWidth / frame.width / previous.paperWidth
+      : 1 / (previous.guideWidth ?? previous.image.width * frame.width)
+  )
+  const seams = useMemo(() => shots.slice(1).map((shot, index) => compareSegments(shots[index], shot)), [shots])
+  const resolvedSeams = useMemo(() => seams.reduce<ResolvedSeam[]>((resolved, seam, index) => {
+    const previous = shots[index], current = shots[index + 1]
+    const precedingPose = resolved.at(-1)?.adjustment ?? neutralPose
+    const saved = manual[index]?.at(-1)
+    const initial = saved?.adjustment ?? initialSeamAdjustment(previous, current,
+      seam.score >= 0.6 ? seam.fraction : overlayFraction)
+    const adjusted = rebaseSeamAdjustment(previous, current, initial, saved?.precedingPose ?? neutralPose, precedingPose)
+    const fraction = Math.max(minManualOverlap, Math.min(maxManualOverlap, adjusted.fraction))
+    const alignmentChanged = Math.abs(fraction - adjusted.fraction) > 0.000001
+    const needsReview = alignmentChanged || (!saved && (!seam.confident || changesPose(precedingPose)
+      || Boolean(previous.reviewSeam || current.reviewSeam)))
+    const cut = !saved && !needsReview ? seam.cut : undefined
+    resolved.push({ adjustment: { ...adjusted, fraction, cut }, needsReview, alignmentChanged })
+    return resolved
+  }, []), [shots, seams, manual, overlayFraction])
+  const unresolvedIndex = resolvedSeams.findIndex((seam) => seam.needsReview)
   const unresolved = unresolvedIndex >= 0
-  const seamIndex = selectedSeam ?? unresolvedIndex
+  const seamIndex = selectedSeam === undefined ? unresolvedIndex : selectedSeam ?? -1
   const short = shots.length === 1
-  const autoCorrection = short ? correctionMessage(shots[0], correction.crop) : null
   const result = useMemo(() => {
-    if (!shots.length || shooting || pending || unresolved) return {}
+    if (shots.length < 2 || shooting || pending || (unresolved && !reviewingReceipt)) return {}
     try {
-      return { image: createResult(shots, seams.map((seam, index) => manual[index] ?? seam.fraction), correction) }
+      return { image: createResult(shots, resolvedSeams.map((seam) => seam.adjustment)) }
     } catch (error) {
       return { error: error instanceof Error ? error.message : '合成を続けられませんでした。' }
     }
-  }, [shots, shooting, pending, unresolved, seams, manual, correction])
+  }, [shots, shooting, pending, unresolved, resolvedSeams, reviewingReceipt])
+  const shortResult = useShortReceipt(short ? shots[0] : undefined)
+  const finishSource = shortResult?.canvas ?? result.image?.canvas
+  const initialFinish = useMemo(() => finishSource && initialReceiptEdit(finishSource, shortResult?.rect), [finishSource, shortResult])
+  const appliedFinish = useMemo(() => finishSource && finishEdit
+    ? scaleReceiptEdit(finishEdit, finishSource.width, finishSource.height) : null, [finishSource, finishEdit])
+  const finished = useMemo(() => finishSource && initialFinish && !finishing
+    ? renderReceiptEdit(finishSource, appliedFinish ?? initialFinish) : undefined, [finishSource, initialFinish, appliedFinish, finishing])
+  const canFinish = !appliedFinish || Boolean(finishSource && hasImageInReceiptCrop(finishSource, appliedFinish))
 
   useEffect(() => {
     if (!shooting || !camera.width) return
     const element = video.current
     if (!element) return
-    const samplers = sampler.current ?? makeSamplers()
-    sampler.current = samplers
-    let goodFrames = 0
+    const session = { check: createQualityCheck(showDiagnostics), samplers: makeSamplers() }
+    quality.current = session
+    let lastVideoTime = -1
+    let lastSampleAt = -Infinity
+    let missingPaperWidths = 0
     const timer = window.setInterval(() => {
-      if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
-      const size = { width: element.videoWidth, height: element.videoHeight }
-      const { brightness, contrast, profile, detail, edges } = inspectReceipt(element, size, frame, samplers)
-      let label = ''
-      if (brightness < 65) label = 'もう少し明るくして'
-      else if (!edges) label = '紙の左右が見えるよう枠に合わせて'
-      else if (edges.fraction > frame.width + 0.02) label = '紙の左右が入るよう少し離して'
-      else if (edges.fraction < frame.width - 0.17) label = '文字が読めるよう少し近づけて'
-      else if (contrast < 3) label = '紙を枠に合わせ、ピントを待って'
-      else if (previous && !findOverlap(previous.profile, profile, { previous: previous.detail, current: detail }).confident) {
-        label = '前の画像と同じ文字が少し入るように'
+      const at = performance.now()
+      if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || element.currentTime === lastVideoTime) {
+        if (at - lastSampleAt > 350) {
+          setGuide(initialGuide)
+          if (showDiagnostics) setStale(true)
+        }
+        return
       }
-      goodFrames = label ? 0 : goodFrames + 1
-      const next = label
-        ? { label, status: 'adjust' }
-        : goodFrames >= 2
-          ? { label: '✓ 撮影できます', status: 'ready' }
-          : { label: 'そのまま止めて', status: 'align' }
-      setGuide((current) => current.label === next.label ? current : next)
-    }, 250)
-    return () => window.clearInterval(timer)
-  }, [shooting, camera.width, camera.height, video, frame, previous])
+      lastVideoTime = element.currentTime
+      lastSampleAt = at
+      const { guide: next, diagnostics, inspected } = session.check.check(element, frame, captureMode, session.samplers, at)
+      if (previous) {
+        const width = measurePaperWidth(inspected.sample, session.samplers.edges)
+        if (width === undefined) {
+          if (++missingPaperWidths >= 4) setLivePaperWidth(undefined)
+        } else {
+          missingPaperWidths = 0
+          setLivePaperWidth((value) => {
+            if (value === undefined) return width
+            return Math.abs(value - width) > 0.015 ? value * 0.65 + width * 0.35 : value
+          })
+        }
+      }
+      if (diagnostics) {
+        setStale(false)
+        setReadingHistory((samples) => [...samples.slice(1 - recentReadingLimit), diagnostics])
+      }
+      setGuide((current) => current.label === next.label && current.status === next.status ? current : next)
+    }, 120)
+    return () => { window.clearInterval(timer); quality.current = null }
+  }, [shooting, attempt, captureMode, camera.width, camera.height, video, frame, showDiagnostics, previous])
 
   function openCamera(target: number | null = null) {
-    setSelectedSeam(null)
+    setSelectedSeam(undefined)
+    setReviewingReceipt(false)
+    setReceiptComplete(false)
     setReplacement(target)
     setCaptureError('')
-    setGuide({ label: target !== 0 && shots.length ? '前の画像と同じ文字を重ねて' : '上端と左右を枠に合わせて', status: 'align' })
+    quality.current = null
+    setGuide(initialGuide)
+    setReadingHistory([])
+    setStale(false)
+    setLivePaperWidth(undefined)
     setAttempt((value) => value + 1)
     setShooting(true)
   }
 
   function capture() {
     const element = video.current
-    if (!element || element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !element.videoWidth) return
+    const session = quality.current
+    const at = performance.now()
+    if (!element || !session?.check.canRelease(at) || element.paused
+      || element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !element.videoWidth) return
     try {
-      const samplers = sampler.current ?? makeSamplers()
-      sampler.current = samplers
-      const size = { width: element.videoWidth, height: element.videoHeight }
-      const { crop, profile, detail } = inspectReceipt(element, size, frame, samplers)
-      setPending(captureFrame(element, crop, profile, detail))
+      const checked = session.check.check(element, frame, captureMode, session.samplers, at)
+      setGuide(checked.guide)
+      const { diagnostics } = checked
+      if (diagnostics) setReadingHistory((samples) => [...samples.slice(1 - recentReadingLimit), diagnostics])
+      if (!checked.guide.canCapture) return
+      const crop = checked.useFullFrame ? { left: 0, top: 0, width: 1, height: 1, rotation: 0 } : checked.inspected.crop
+      const { profile, detail } = checked.useFullFrame ? analyzeFrame(checked.inspected.sample, crop, session.samplers.profile,
+        { width: element.videoWidth, height: element.videoHeight }) : checked.inspected
+      setPending(captureFrame(element, crop, profile, detail, {
+        liveOutline: checked.outline ?? undefined, guideWidth: frame.width,
+        reviewSeam: checked.reviewSeam, useFullFrame: checked.useFullFrame,
+      }))
       setShooting(false)
     } catch {
       setCaptureError('画像を取得できませんでした。映像を確認してもう一度撮影してください。')
@@ -129,19 +179,39 @@ export function Prototype() {
       setShots([...shots, pending])
     } else {
       setShots(shots.map((shot, index) => index === replacement ? pending : shot))
-      discardManualFrom(Math.max(0, replacement - 1))
+      setManual((previous) => {
+        const retained = { ...previous }
+        delete retained[replacement - 1]
+        delete retained[replacement]
+        return retained
+      })
     }
+    if (replacement === null || short) setFinishEdit(null)
     setPending(null)
     setReplacement(null)
-    setShowOriginal(false)
     setCopied(false)
     if (continueShooting) openCamera()
   }
 
-  function discardManualFrom(index: number, adjustment?: SeamAdjustment) {
-    const retained = Object.fromEntries(Object.entries(manual).filter(([key]) => Number(key) < index))
-    setManual(adjustment ? { ...retained, [index]: adjustment } : retained)
-    setSelectedSeam(null)
+  function keepSeam(index: number, adjustment: SeamAdjustment | null) {
+    const precedingPose = resolvedSeams[index - 1]?.adjustment ?? neutralPose
+    setSelectedSeam(index)
+    setManual((previous) => ({
+      ...previous, [index]: [...(previous[index] ?? []), adjustment ? { adjustment, precedingPose } : null],
+    }))
+  }
+
+  function undoSeam(index: number) {
+    setSelectedSeam(index)
+    setManual((previous) => ({ ...previous, [index]: previous[index]?.slice(0, -1) }))
+  }
+
+  function closeFinish(edit: ReceiptEdit | null) {
+    if (!finishSource) return
+    // Retain the adjustment in image-relative coordinates when seams change the output size.
+    setFinishEdit(edit && scaleReceiptEdit(edit, 1 / finishSource.width, 1 / finishSource.height))
+    setFinishing(false)
+    setActualSize(false)
   }
 
   function reset() {
@@ -150,10 +220,12 @@ export function Prototype() {
     setPending(null)
     setReplacement(null)
     setManual({})
-    setSelectedSeam(null)
-    setCorrection(defaultCorrection)
+    setSelectedSeam(undefined)
+    setReviewingReceipt(false)
+    setReceiptComplete(false)
     setActualSize(false)
-    setShowOriginal(false)
+    setFinishing(false)
+    setFinishEdit(null)
     setCaptureError('')
     setCopied(false)
   }
@@ -161,8 +233,10 @@ export function Prototype() {
   const metrics = [
     `プレビュー開始 ${Math.round(camera.milliseconds)} ms（許可操作を含む）`,
     ...shots.map((shot, index) => `区間 ${index + 1} 元映像 ${shot.sourceWidth}×${shot.sourceHeight}、作業画像 ${shot.image.width}×${shot.image.height}、取得 ${shot.elapsedMs.toFixed(1)} ms`),
-    ...(autoCorrection ? [autoCorrection] : []),
-    ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${manual[index] ? '手動' : seam.confident && !changesPose(manual[index - 1]) ? '自動候補' : '確認待ち'} ${Math.round((manual[index]?.fraction ?? seam.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}`),
+    ...shots.map((shot, index) => `区間 ${index + 1} 撮影枠幅 ${shot.guideWidth?.toFixed(0) ?? '—'} px、切り抜き幅 ${(shot.crop.width * shot.image.width).toFixed(0)} px、紙幅 ${shot.paperWidth?.toFixed(0) ?? '未確定'} px、基準倍率 ${(segmentSourceWidth(shots[0]) / segmentSourceWidth(shot)).toFixed(2)}×`),
+    ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${resolvedSeams[index].needsReview ? '確認待ち'
+      : manual[index]?.at(-1) ? '手動' : '自動候補'} ${Math.round((resolvedSeams[index].needsReview && !manual[index]?.at(-1)
+      ? seam.fraction : resolvedSeams[index].adjustment.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}`),
     ...(result.image ? [`結果 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
     `CanvasのRGBA理論量 ${((shots.reduce((bytes, shot) => bytes + shot.image.width * shot.image.height * 4, 0)
       + (result.image ? result.image.canvas.width * result.image.canvas.height * 4 : 0)) / 1024 ** 2).toFixed(1)} MiB（映像・描画中の複製を除く）`,
@@ -190,8 +264,8 @@ export function Prototype() {
               >
                 {overlay && (
                   <div className="p07-overlap" style={{ height: `${overlayFraction * 100}%` }}>
-                    <img src={overlay} alt="" />
-                    <span>前の画像</span>
+                    <img src={overlay.src} alt="" style={{ width: `${overlayWidth}%` }} />
+                    <span>↓ 下へ動かし同じ行を重ねる</span>
                   </div>
                 )}
               </div>
@@ -207,17 +281,21 @@ export function Prototype() {
               <p role="status">{camera.width ? guide.label : 'カメラを開いています'}</p>
               <button
                 type="button" className="p07-shutter" onClick={capture}
-                disabled={!camera.width} aria-label="撮影"
+                disabled={!camera.width || !guide.canCapture} aria-label="撮影"
               />
             </div>
           )}
           {captureError && <p role="alert">{captureError}</p>}
+          {showDiagnostics && <QualityDiagnostics history={readingHistory} stale={stale} />}
         </>
       )}
       {pending && (
         <>
           <h2>撮影した画像を確認</h2>
+          {pending.reviewSeam && (shots.length > 1 || (shots.length === 1 && replacement === null))
+            && <p>紙の左右と文字を確認してください。必要な場合はここで撮り直せます。</p>}
           <ImagePreview canvas={pending.image} label="撮影した候補画像" />
+          {showDiagnostics && <QualityDiagnostics history={readingHistory} stale={false} />}
           <div className="p07-actions">
             <button type="button" onClick={() => { setPending(null); openCamera(replacement) }}>撮り直す</button>
             {replacement === null && shots.length + 1 < maxSegments && (
@@ -235,74 +313,92 @@ export function Prototype() {
       {!shooting && !pending && !shots.length && (
         <>
           <button className="p07-primary" type="button" onClick={() => openCamera()}>カメラを開く</button>
-          <p>暗めの台にダミーレシートを置いて、枠に合わせます。長い場合は区間ごとに続けて撮影します。</p>
           <p><a href="?p07=sample">印刷用ダミーレシート</a></p>
         </>
       )}
-      {!shooting && !pending && shots.length > 0 && (
+      {finishing && finishSource && initialFinish && (
+        <ReceiptEditor image={finishSource} initial={initialFinish} saved={appliedFinish} onBack={closeFinish}
+          onSeams={short ? undefined : (edit) => {
+            closeFinish(edit)
+            setSelectedSeam(undefined)
+          }} />
+      )}
+      {!finishing && !shooting && !pending && shots.length > 0 && (
         <>
-          <h2>{shots.length > 1 ? '合成結果を確認' : '撮影結果を確認'}</h2>
-          {seamIndex >= 0 && (
+          <h2>{receiptComplete ? 'レシート全体を確定しました' : short ? '撮影結果を確認' : '合成結果を確認'}</h2>
+          {!short && !receiptComplete && (
+            <section aria-label="継ぎ目一覧" className="p07-settings p07-seam-list">
+              <h3>継ぎ目を選ぶ</h3>
+              <ul>
+                {resolvedSeams.map((seam, index) => (
+                  <li key={index}>
+                    <button type="button" aria-pressed={index === seamIndex} onClick={() => setSelectedSeam(index)}>
+                      区間 {index + 1} と {index + 2} を調整
+                    </button>
+                    <span>{seam.needsReview ? (manual[index]?.at(-1) ? '再確認が必要' : '確認待ち') : manual[index]?.at(-1) ? '調整済み' : '自動'}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {!receiptComplete && seamIndex >= 0 && (
             <SeamRecovery
               key={seamIndex} index={seamIndex}
               previous={shots[seamIndex]} current={shots[seamIndex + 1]}
-              previousAdjustment={manual[seamIndex - 1]}
-              initial={manual[seamIndex] ?? {
-                ...neutralPose,
-                fraction: seams[seamIndex].score >= 0.6 ? seams[seamIndex].fraction : overlayFraction,
-              }}
-              unresolved={unresolvedIndex === seamIndex}
-              onApply={(adjustment) => discardManualFrom(seamIndex, adjustment)}
+              previousAdjustment={resolvedSeams[seamIndex - 1]?.adjustment}
+              initial={resolvedSeams[seamIndex].adjustment}
+              unresolved={resolvedSeams[seamIndex].needsReview}
+              alignmentChanged={resolvedSeams[seamIndex].alignmentChanged}
+              paperCheck={Boolean(shots[seamIndex].reviewSeam || shots[seamIndex + 1].reviewSeam)}
+              onKeep={(adjustment) => keepSeam(seamIndex, adjustment)}
+              onUndo={manual[seamIndex]?.length ? () => undoSeam(seamIndex) : undefined}
+              onReset={manual[seamIndex]?.at(-1) ? () => keepSeam(seamIndex, null) : undefined}
               onRetake={() => openCamera(seamIndex + 1)}
-              onCancel={selectedSeam === null ? undefined : () => setSelectedSeam(null)}
+              onClose={() => setSelectedSeam(null)}
             />
           )}
           {result.error && <p role="alert">{result.error}</p>}
-          {result.image && (
-            <>
-              <div className="p07-actions">
-                {short && (
-                  <>
-                    <button type="button" aria-pressed={showOriginal} onClick={() => setShowOriginal(true)}>補正前</button>
-                    <button type="button" aria-pressed={!showOriginal} onClick={() => setShowOriginal(false)}>補正後</button>
-                  </>
-                )}
-                <button type="button" onClick={() => setActualSize(!actualSize)}>
-                  {actualSize ? '幅に合わせる' : '原寸で確認'}
-                </button>
-              </div>
-              {short && <p role="status">{showOriginal ? '撮影時の画像を表示しています。' : autoCorrection}</p>}
-              <ImagePreview canvas={short && showOriginal ? shots[0].image : result.image.canvas}
-                label={short ? (showOriginal ? '補正前の画像' : '補正後の画像') : '合成結果'} originalSize={actualSize} />
-              <details className="p07-settings">
-                <summary>補正を調整</summary>
-                {short && (
-                  <label><input type="checkbox" checked={correction.crop}
-                    onChange={(event) => setCorrection({ ...correction, crop: event.target.checked })} />枠で切り抜く</label>
-                )}
-                <label><input type="checkbox" checked={correction.contrast}
-                  onChange={(event) => setCorrection({ ...correction, contrast: event.target.checked })} />白黒とコントラスト補正</label>
-              </details>
-            </>
+          {!short && !receiptComplete && unresolved && !reviewingReceipt && (
+            <button className="p07-primary" type="button" onClick={() => {
+              setSelectedSeam(null)
+              setReviewingReceipt(true)
+            }}>レシート全体を確認</button>
           )}
-          {shots.length > 1 && <details className="p07-settings" open={Boolean(result.error)}>
-            <summary>区間と継ぎ目を確認</summary>
+          {finished && (
+            <section aria-label="レシート全体の仕上がり">
+              {shortResult && !shortResult.outline && !finishEdit && <p role="status">紙の境界が曖昧なため、撮影画像を表示しています。</p>}
+              <div className="p07-actions">
+                {!receiptComplete && <button type="button" className="p07-primary" onClick={() => setFinishing(true)}>仕上がりを調整</button>}
+                <button type="button" onClick={() => setActualSize(!actualSize)}>
+                  {actualSize ? '幅に合わせる' : short ? '閲覧用に拡大' : '原寸で確認'}
+                </button>
+                {short && !receiptComplete && <button type="button" onClick={() => openCamera(0)}>撮り直す</button>}
+              </div>
+              <ImagePreview canvas={finished} label={short ? 'レシートの仕上がり' : '合成結果'} originalSize={actualSize} />
+              {!receiptComplete && reviewingReceipt && unresolved && (
+                <p role="status">確認が必要な継ぎ目を含んでいます。文字の欠けや重複を全体で確認してください。</p>
+              )}
+              {!canFinish && <p role="alert">仕上がりを調整して、切り抜き枠の中に画像を戻してください。</p>}
+              <div className="p07-actions">
+                {receiptComplete ? <button type="button" onClick={() => setReceiptComplete(false)}>調整に戻る</button>
+                  : <button type="button" className="p07-primary" disabled={!canFinish} onClick={() => {
+                    setSelectedSeam(null)
+                    setReceiptComplete(true)
+                  }}>レシート全体を確定</button>}
+              </div>
+            </section>
+          )}
+          {shots.length > 1 && !receiptComplete && <details className="p07-settings" open={Boolean(result.error)}>
+            <summary>撮影した区間を確認</summary>
             {shots.map((shot, index) => (
               <div className="p07-section" key={index}>
                 <h3>区間 {index + 1}</h3>
                 <ImagePreview canvas={shot.image} label={`区間 ${index + 1} の撮影画像`} />
                 <button type="button" onClick={() => openCamera(index)}>区間 {index + 1} を撮り直す</button>
-                {index > 0 && (
-                  <div className="p07-settings">
-                    <p>区間 {index} と {index + 1} の重なり</p>
-                    <button type="button" onClick={() => setSelectedSeam(index - 1)}>この継ぎ目を調整</button>
-                    {manual[index - 1] && <button type="button" onClick={() => discardManualFrom(index - 1)}>自動候補に戻す</button>}
-                  </div>
-                )}
               </div>
             ))}
           </details>}
-          <details className="p07-settings">
+          {!short && <details className="p07-settings">
             <summary>検証記録</summary>
             <ul>{metrics.map((line) => <li key={line}>{line}</li>)}</ul>
             <button type="button" onClick={async () => {
@@ -314,9 +410,9 @@ export function Prototype() {
               }
             }}>測定値をコピー</button>
             {copied && <span role="status"> コピーしました</span>}
-          </details>
+          </details>}
           <div className="p07-actions">
-            {shots.length < maxSegments && <button type="button" onClick={() => openCamera()}>撮影を追加</button>}
+            {!short && !receiptComplete && shots.length < maxSegments && <button type="button" onClick={() => openCamera()}>撮影を追加</button>}
             <button type="button" onClick={reset}>新しい試作を開始</button>
           </div>
         </>
