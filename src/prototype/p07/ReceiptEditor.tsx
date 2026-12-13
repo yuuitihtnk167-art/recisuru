@@ -2,11 +2,13 @@ import { useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { ImagePreview } from './ImagePreview'
 import { context2d, makeCanvas } from './images'
+import { applyReceiptEdit } from './receiptGeometry'
+import type { ReceiptEdit } from './receiptGeometry'
+export { initialReceiptEdit, scaleReceiptEdit } from './receiptGeometry'
+export type { ReceiptEdit } from './receiptGeometry'
 
 type Point = { x: number; y: number }
 type Edge = 'top' | 'bottom' | 'left' | 'right'
-type Rect = Record<Edge, number>
-export type ReceiptEdit = { rect: Rect; x: number; y: number; scale: number; angle: number }
 const edges = [
   { edge: 'top', label: '上辺' }, { edge: 'bottom', label: '下辺' },
   { edge: 'left', label: '左辺' }, { edge: 'right', label: '右辺' },
@@ -21,16 +23,6 @@ function gesture(points: Map<number, Point>) {
   const [a, b = a] = [...points.values()]
   return { center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
     distance: Math.hypot(b.x - a.x, b.y - a.y), angle: Math.atan2(b.y - a.y, b.x - a.x) }
-}
-
-export function initialReceiptEdit(image: HTMLCanvasElement, rect?: Rect): ReceiptEdit {
-  return { rect: rect ?? { left: 0, top: 0, right: image.width, bottom: image.height }, x: 0, y: 0, scale: 1, angle: 0 }
-}
-
-export function scaleReceiptEdit(edit: ReceiptEdit, width: number, height: number): ReceiptEdit {
-  const { left, top, right, bottom } = edit.rect
-  return { ...edit, x: edit.x * width, y: edit.y * height,
-    rect: { left: left * width, top: top * height, right: right * width, bottom: bottom * height } }
 }
 
 export function hasImageInReceiptCrop(image: HTMLCanvasElement, edit: ReceiptEdit) {
@@ -48,10 +40,8 @@ export function renderReceiptEdit(image: HTMLCanvasElement, edit: ReceiptEdit) {
   const ctx = context2d(canvas)
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.translate(image.width / 2 + x - rect.left, image.height / 2 + y - rect.top)
-  ctx.rotate(angle)
-  ctx.scale(scale, scale)
-  ctx.drawImage(image, -image.width / 2, -image.height / 2)
+  applyReceiptEdit(ctx, image, edit)
+  ctx.drawImage(image, 0, 0)
   return canvas
 }
 

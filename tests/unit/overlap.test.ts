@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analysisRows, detailColumns, findOverlap } from '../../src/prototype/p07/overlap'
+import { analysisRows, confirmCompensatedOverlap, detailColumns, findOverlap } from '../../src/prototype/p07/overlap'
 
 function profileAt(start: number, pixel: (row: number, col: number) => number, columns = 4) {
   return Float32Array.from(
@@ -48,5 +48,27 @@ describe('P07 の重なり判定', () => {
     })
     expect(ambiguous.confident).toBe(false)
     expect(ambiguous.cut).toBeUndefined()
+  })
+})
+
+describe('P10 の明暗差の補助照合', () => {
+  const print = (row: number, column: number) => ((row * 3121 + column * 101) ^ (row * 91 + column * 19)) % 83
+  const faint = (row: number, column: number) => print(row, column) * 0.005
+  const original = findOverlap(profileAt(0, faint), profileAt(120, faint))
+  const from = (start: number, detail = print) => ({ profile: profileAt(start, print), detail: profileAt(start, detail, detailColumns) })
+
+  it('印字が薄い帯は複数の場所が一致した場合にだけ候補へ戻す', () => {
+    expect(original.confident).toBe(false)
+    expect(confirmCompensatedOverlap(original, from(0), from(120))).toMatchObject({
+      confident: true, compensated: true, fraction: 0.25,
+    })
+  })
+
+  it('片側の明細や折れだけの一致と、別の行を示す強い候補は保留する', () => {
+    const oneSide = (row: number, column: number) => column < detailColumns / 2 ? print(row, column) : 0
+    const oneLine = (row: number, column: number) => row === 132 ? print(row, column) : 0
+    expect(confirmCompensatedOverlap(original, from(0, oneSide), from(120, oneSide)).confident).toBe(false)
+    expect(confirmCompensatedOverlap(original, from(0, oneLine), from(120, oneLine)).confident).toBe(false)
+    expect(confirmCompensatedOverlap({ ...original, score: 0.73, margin: 0.12 }, from(0), from(120)).confident).toBe(false)
   })
 })

@@ -142,7 +142,9 @@ function ReceiptDetail({ detail, onEdit }: { detail: Detail; onEdit: () => void 
     <div className="receipt-viewer" onDoubleClick={() => setScale(scale === 1 ? 2 : 1)}>
       <div style={{ width: `${scale * 100}%` }}>
         {original ? <AssetPreview key={originals[position]} receipt={receipt} assetId={originals[position] ?? null} label={`原本 ${position + 1}`} />
-          : display.length ? display.map((assetId) => <AssetPreview key={assetId} receipt={receipt} assetId={assetId} label="閲覧用レシート" />)
+          : display.length ? display.map((assetId, index) => <AssetPreview key={assetId} receipt={receipt} assetId={assetId}
+            label={display.length > 1 ? `閲覧用レシート ${index + 1}` : '閲覧用レシート'}
+            reserve={display.length > 1 ? version?.displayDimensions?.[index] : undefined} />)
             : <p role="status">閲覧用画像が見つかりません。原本を開けます。</p>}
       </div>
     </div>

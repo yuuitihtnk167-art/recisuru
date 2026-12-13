@@ -36,7 +36,7 @@ export type ReceiptDraft = {
   imageVersionId: string
   fields: ReceiptFields
   sources: AssetDraft[]
-  display: AssetDraft
+  display: AssetDraft[]
   thumbnail: AssetDraft
   recipe?: ImageRecipe
 }
@@ -60,6 +60,7 @@ type ImageVersion = {
   createdAt: string
   sourceAssetIds: string[]
   displayAssetIds: string[]
+  displayDimensions?: { width: number; height: number }[]
   recipeVersion: 1
   recipe: ImageRecipe
 }
@@ -156,8 +157,8 @@ function bump(tx: IDBTransaction, active: ActiveDataset) {
 
 export async function saveReceipt(draft: ReceiptDraft) {
   const fields = validated(draft.fields)
-  const assets = [...draft.sources, draft.display, draft.thumbnail]
-  if (!draft.sources.length || new Set(assets.map((asset) => asset.assetId)).size !== assets.length
+  const assets = [...draft.sources, ...draft.display, draft.thumbnail]
+  if (!draft.sources.length || !draft.display.length || new Set(assets.map((asset) => asset.assetId)).size !== assets.length
     || assets.some(({ blob, width, height }) => !blob.size || !blob.type.startsWith('image/') || width < 1 || height < 1)) {
     throw new Error('保存する画像を確認できません。')
   }
@@ -172,7 +173,8 @@ export async function saveReceipt(draft: ReceiptDraft) {
     const createdAt = new Date().toISOString()
     const sourceAssetIds = draft.sources.map((asset) => asset.assetId)
     const version: ImageVersion = {
-      datasetId, receiptId, imageVersionId, createdAt, sourceAssetIds, displayAssetIds: [draft.display.assetId],
+      datasetId, receiptId, imageVersionId, createdAt, sourceAssetIds, displayAssetIds: draft.display.map((asset) => asset.assetId),
+      displayDimensions: draft.display.map(({ width, height }) => ({ width, height })),
       recipeVersion: 1, recipe: draft.recipe ?? { kind: 'sample' },
     }
     const receipt: Receipt = {
