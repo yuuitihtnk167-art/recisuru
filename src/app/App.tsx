@@ -1,5 +1,6 @@
 import { Prototype } from '../prototype/p07/Prototype'
 import { Sample } from '../prototype/p07/Sample'
+import { ReceiptLibrary } from '../receipts/ReceiptLibrary'
 import { officialName } from './identity'
 
 export function App() {
@@ -7,12 +8,14 @@ export function App() {
   const prototype = params.get('p07')
   if (prototype === 'capture') return <Prototype />
   if (prototype === 'sample') return <Sample wide={params.has('wide')} short={params.has('short')} />
+  if (params.get('view') === 'receipts') return <ReceiptLibrary />
 
   return (
     <main className="launch">
       <div className="launch__content">
         <h1>{officialName}</h1>
         <p>バージョン {__APP_VERSION__}</p>
+        <a className="receipt-entry" href="?view=receipts">レシート一覧</a>
       </div>
     </main>
   )
