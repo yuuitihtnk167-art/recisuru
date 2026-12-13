@@ -9,6 +9,7 @@ import {
 } from './images'
 import type { SeamAdjustment, Shot } from './images'
 import { ImagePreview } from './ImagePreview'
+import { prepareLongSegment } from './longSegment'
 import { QualityDiagnostics, recentReadingLimit } from './QualityDiagnostics'
 import { hasImageInReceiptCrop, initialReceiptEdit, ReceiptEditor, renderReceiptEdit, scaleReceiptEdit } from './ReceiptEditor'
 import type { ReceiptEdit } from './ReceiptEditor'
@@ -48,15 +49,17 @@ export function Prototype() {
   const { video } = camera
   const frame = useMemo(() => guideFrame(frameWidth), [frameWidth])
   const captureMode = shots.length === 0 || (shots.length === 1 && replacement === 0) ? 'auto' : 'long'
-  const previous = shots[(replacement ?? shots.length) - 1]
+  const segments = useMemo(() => shots.map(prepareLongSegment), [shots])
+  const stitchShots = useMemo(() => segments.map(({ shot }) => shot), [segments])
+  const previous = stitchShots[(replacement ?? shots.length) - 1]
   const overlay = useMemo(() => previous && overlapPreview(previous), [previous])
   const overlayWidth = previous && overlay && 100 * overlay.sourceWidth * (
     livePaperWidth && previous.paperWidth ? livePaperWidth / frame.width / previous.paperWidth
       : 1 / (previous.guideWidth ?? previous.image.width * frame.width)
   )
-  const seams = useMemo(() => shots.slice(1).map((shot, index) => compareSegments(shots[index], shot)), [shots])
+  const seams = useMemo(() => stitchShots.slice(1).map((shot, index) => compareSegments(stitchShots[index], shot)), [stitchShots])
   const resolvedSeams = useMemo(() => seams.reduce<ResolvedSeam[]>((resolved, seam, index) => {
-    const previous = shots[index], current = shots[index + 1]
+    const previous = stitchShots[index], current = stitchShots[index + 1]
     const precedingPose = resolved.at(-1)?.adjustment ?? neutralPose
     const saved = manual[index]?.at(-1)
     const initial = saved?.adjustment ?? initialSeamAdjustment(previous, current,
@@ -69,7 +72,7 @@ export function Prototype() {
     const cut = !saved && !needsReview ? seam.cut : undefined
     resolved.push({ adjustment: { ...adjusted, fraction, cut }, needsReview, alignmentChanged })
     return resolved
-  }, []), [shots, seams, manual, overlayFraction])
+  }, []), [stitchShots, seams, manual, overlayFraction])
   const unresolvedIndex = resolvedSeams.findIndex((seam) => seam.needsReview)
   const unresolved = unresolvedIndex >= 0
   const seamIndex = selectedSeam === undefined ? unresolvedIndex : selectedSeam ?? -1
@@ -77,11 +80,11 @@ export function Prototype() {
   const result = useMemo(() => {
     if (shots.length < 2 || shooting || pending || (unresolved && !reviewingReceipt)) return {}
     try {
-      return { image: createResult(shots, resolvedSeams.map((seam) => seam.adjustment)) }
+      return { image: createResult(stitchShots, resolvedSeams.map((seam) => seam.adjustment)) }
     } catch (error) {
       return { error: error instanceof Error ? error.message : '合成を続けられませんでした。' }
     }
-  }, [shots, shooting, pending, unresolved, resolvedSeams, reviewingReceipt])
+  }, [stitchShots, shots.length, shooting, pending, unresolved, resolvedSeams, reviewingReceipt])
   const shortResult = useShortReceipt(short ? shots[0] : undefined)
   const finishSource = shortResult?.canvas ?? result.image?.canvas
   const initialFinish = useMemo(() => finishSource && initialReceiptEdit(finishSource, shortResult?.rect), [finishSource, shortResult])
@@ -233,12 +236,15 @@ export function Prototype() {
   const metrics = [
     `プレビュー開始 ${Math.round(camera.milliseconds)} ms（許可操作を含む）`,
     ...shots.map((shot, index) => `区間 ${index + 1} 元映像 ${shot.sourceWidth}×${shot.sourceHeight}、作業画像 ${shot.image.width}×${shot.image.height}、取得 ${shot.elapsedMs.toFixed(1)} ms`),
-    ...shots.map((shot, index) => `区間 ${index + 1} 撮影枠幅 ${shot.guideWidth?.toFixed(0) ?? '—'} px、切り抜き幅 ${(shot.crop.width * shot.image.width).toFixed(0)} px、紙幅 ${shot.paperWidth?.toFixed(0) ?? '未確定'} px、基準倍率 ${(segmentSourceWidth(shots[0]) / segmentSourceWidth(shot)).toFixed(2)}×`),
+    ...stitchShots.map((shot, index) => `区間 ${index + 1} 撮影枠幅 ${shots[index].guideWidth?.toFixed(0) ?? '—'} px、切り抜き幅 ${(shot.crop.width * shot.image.width).toFixed(0)} px、紙幅 ${shot.paperWidth?.toFixed(0) ?? '未確定'} px、基準倍率 ${(segmentSourceWidth(stitchShots[0]) / segmentSourceWidth(shot)).toFixed(2)}×`),
+    ...segments.map(({ shot, angle, taper, bands, error }, index) => `区間 ${index + 1} ${shot.rectified ? '透視補正あり' : shot.reviewSeam ? '紙端を要確認' : '回転・縮尺で整列'}${angle === undefined ? ''
+      : `、傾き ${angle.toFixed(1)}°、上下の幅差 ${(taper! * 100).toFixed(1)}%、紙端 ${bands} 帯、最大残差 ${(error! * 100).toFixed(1)}%`}`),
     ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${resolvedSeams[index].needsReview ? '確認待ち'
       : manual[index]?.at(-1) ? '手動' : '自動候補'} ${Math.round((resolvedSeams[index].needsReview && !manual[index]?.at(-1)
       ? seam.fraction : resolvedSeams[index].adjustment.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}`),
     ...(result.image ? [`結果 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
     `CanvasのRGBA理論量 ${((shots.reduce((bytes, shot) => bytes + shot.image.width * shot.image.height * 4, 0)
+      + stitchShots.reduce((bytes, shot, index) => bytes + (shot.image === shots[index].image ? 0 : shot.image.width * shot.image.height * 4), 0)
       + (result.image ? result.image.canvas.width * result.image.canvas.height * 4 : 0)) / 1024 ** 2).toFixed(1)} MiB（映像・描画中の複製を除く）`,
   ]
 
@@ -344,12 +350,12 @@ export function Prototype() {
           {!receiptComplete && seamIndex >= 0 && (
             <SeamRecovery
               key={seamIndex} index={seamIndex}
-              previous={shots[seamIndex]} current={shots[seamIndex + 1]}
+              previous={stitchShots[seamIndex]} current={stitchShots[seamIndex + 1]}
               previousAdjustment={resolvedSeams[seamIndex - 1]?.adjustment}
               initial={resolvedSeams[seamIndex].adjustment}
               unresolved={resolvedSeams[seamIndex].needsReview}
               alignmentChanged={resolvedSeams[seamIndex].alignmentChanged}
-              paperCheck={Boolean(shots[seamIndex].reviewSeam || shots[seamIndex + 1].reviewSeam)}
+              paperCheck={Boolean(stitchShots[seamIndex].reviewSeam || stitchShots[seamIndex + 1].reviewSeam)}
               onKeep={(adjustment) => keepSeam(seamIndex, adjustment)}
               onUndo={manual[seamIndex]?.length ? () => undoSeam(seamIndex) : undefined}
               onReset={manual[seamIndex]?.at(-1) ? () => keepSeam(seamIndex, null) : undefined}

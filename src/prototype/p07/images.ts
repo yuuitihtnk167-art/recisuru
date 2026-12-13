@@ -19,6 +19,7 @@ export type Shot = {
   paperWidth?: number
   reviewSeam?: boolean
   liveOutline?: PaperCorners
+  rectified?: boolean
   paperArea?: { left: number; right: number; top: number; bottom: number; bleed: number }
 }
 
@@ -122,10 +123,11 @@ export function inspectReceipt(
  * Establish a baseline for light paper on a dark surface. Compare averages
  * across several rows so text and folds are less likely to look like edges.
  */
-function scanPaperBands(
+export function scanPaperBands(
   video: CanvasImageSource,
   context: CanvasRenderingContext2D,
   positions: number[],
+  requireBackground = false,
 ) {
   const { width, height } = context.canvas
   context.drawImage(video, 0, 0, width, height)
@@ -166,6 +168,17 @@ function scanPaperBands(
     const left = find(2, Math.floor(width * 0.4), 1)
     const right = find(Math.ceil(width * 0.6), width - 2, -1)
     if (left === null || right === null) return null
+    if (requireBackground) {
+      const showsPaperBoundary = (position: number, inward: number) => {
+        const edge = Math.round(position)
+        const luminance = (start: number, step: number) => [start, start + step, start + 2 * step]
+          .map((x) => columns[x]).sort((a, b) => a - b)[1]
+        const paper = luminance(edge + inward * 4, inward * 2)
+        const outside = luminance(edge - inward * 4, -inward * 2)
+        return paper >= 95 && outside <= paper - 26
+      }
+      if (!showsPaperBoundary(left, 1) || !showsPaperBoundary(right, -1)) return null
+    }
     return { left: left / width, right: right / width, y: center / height }
   }
   return positions.map((position) => scanBand(Math.round(height * position)))
@@ -256,7 +269,7 @@ export function captureFrame(
   }
 }
 
-function findSegmentPaper(image: HTMLCanvasElement, crop: Crop) {
+export function findSegmentPaper(image: HTMLCanvasElement, crop: Crop) {
   const rotationMargin = Math.abs(Math.sin(crop.rotation)) * crop.width * image.width / (2 * image.height)
   const bleed = Math.max(0, Math.min(crop.top, 1 - crop.top - crop.height) - rotationMargin) / crop.height
   const expanded = { ...crop, top: crop.top - bleed * crop.height, height: crop.height * (1 + 2 * bleed) }
@@ -265,22 +278,26 @@ function findSegmentPaper(image: HTMLCanvasElement, crop: Crop) {
   drawCrop(ctx, image, image.width, image.height, expanded, sample.width, sample.height)
   const edges = locatePaperEdges(sample, edgeContext())
   const { data } = ctx.getImageData(0, 0, sample.width, sample.height)
-  const rows = Array.from({ length: sample.height }, (_, y) => {
-    let luminance = 0
-    for (let x = 27; x < 93; x++) {
-      const index = (y * sample.width + x) * 4
-      luminance += (data[index] + data[index + 1] + data[index + 2]) / 3
-    }
-    return luminance / 66
-  })
-  const center = rows.slice(45, 115).sort((a, b) => a - b)[35]
   const boundary = (fromTop: boolean) => {
-    const values = fromTop ? rows : [...rows].reverse()
-    // Keep the full captured edge if the outer strip may already be paper.
-    if (center < 100 || values.slice(0, 4).some((value) => value > center - 40)) return 0
-    const first = values.findIndex((value, y) => y >= 4 && y < 56 && value >= center - 30
-      && values.slice(y, y + 6).every((item) => item >= center - 35))
-    return first < 0 ? 0 : Math.max(0, first - 4) / rows.length
+    const bands = [26, 40, 54, 68, 82].map((left) => Array.from({ length: sample.height }, (_, index) => {
+      const y = fromTop ? index : sample.height - 1 - index
+      const pixels = Array.from({ length: 12 }, (_, column) => {
+        const offset = (y * sample.width + left + column) * 4
+        return (data[offset] + data[offset + 1] + data[offset + 2]) / 3
+      })
+      // Bright paper can still be visible around printed strokes in each band.
+      return pixels.sort((a, b) => a - b)[9]
+    }))
+    const transitions = bands.map((band) => {
+      const paper = band.slice(52, 108).sort((a, b) => a - b)[38]
+      if (paper < 100 || band.slice(0, 4).some((value) => value > paper - 43)) return -1
+      return band.findIndex((value, y) => y >= 4 && y < 56 && value >= paper - 28
+        && band.slice(y, y + 7).filter((item) => item >= paper - 33).length >= 6
+        && band.slice(0, y).filter((item) => item >= paper - 31).length <= 1)
+    })
+    // A band that may already show paper prevents cropping along that edge.
+    if (transitions.some((position) => position < 0) || Math.max(...transitions) - Math.min(...transitions) > 7) return 0
+    return Math.max(0, Math.min(...transitions) - 4) / sample.height
   }
   const reliableSides = edges?.consistent && Math.abs(edges.tilt) < 0.025
   return {
@@ -434,7 +451,12 @@ export function compareSegments(previous: Shot, current: Shot) {
   function read(shot: Shot, size: SegmentSize, top: number) {
     context.clearRect(0, 0, width, analysisRows)
     context.save()
-    context.scale(1, analysisRows / sharedHeight)
+    if (previous.rectified || current.rectified) {
+      // Paper coordinates set the horizontal alignment. Score the print away
+      // from the long, high-contrast outer edges of the paper.
+      context.translate(-width * 0.125, 0)
+      context.scale(1.25, analysisRows / sharedHeight)
+    } else context.scale(1, analysisRows / sharedHeight)
     drawSegment(context, shot, width, size, neutralPose, top)
     context.restore()
     return analyzePixels(context)

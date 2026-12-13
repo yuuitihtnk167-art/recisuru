@@ -21,7 +21,7 @@ export type CaptureDiagnostics = {
 export const initialGuide: Guide = { label: '映像を確認しています', status: 'align', canCapture: false }
 
 const degrees = 180 / Math.PI
-const guidance = { paperLuma: 42, motion: 7, border: 0.025, shortAngle: 14, shortTaper: 0.34, shortSkew: 20, longAngle: 8, longTaper: 0.16 }
+const guidance = { paperLuma: 42, motion: 7, border: 0.025, shortAngle: 14, shortTaper: 0.34, shortSkew: 20, longAngle: 5, longTaper: 0.08 }
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`
 const decimal = (value: number) => value.toFixed(1)
 
@@ -97,8 +97,8 @@ function evaluate(
   const geometry = segmentGeometry(edges, crop, aspect)
   const useFullFrame = !geometry || geometry.cropMargin < 0.005
   const reviewSeam = useFullFrame || (geometry !== null && edges !== null && (
-    geometry.margin < guidance.border || Math.abs(geometry.angle) > guidance.longAngle
-    || Math.abs(edges.taper) > guidance.longTaper || edges.lineError > 0.034
+    geometry.margin < guidance.border || Math.abs(geometry.angle) > 8
+    || Math.abs(edges.taper) > 0.16 || edges.lineError > 0.034
   ))
   const area = corners ?? (sides ? [{ x: sides.left, y: 0.28 }, { x: sides.right, y: 0.28 },
     { x: sides.right, y: 0.72 }, { x: sides.left, y: 0.72 }] : null)
@@ -108,15 +108,17 @@ function evaluate(
   let notice = ''
   let leadingBlocker: string | null = null
   let leadingNotice: string | null = null
-  function read(name: string, value: string, limit: string, state: QualityReading['state'], hint = '') {
+  let noticePriority = -1
+  function read(name: string, value: string, limit: string, state: QualityReading['state'], hint = '', priority = 0) {
     if (record) readings.push({ name, value, limit, state })
     if (state === 'block' && !blocker) {
       blocker = hint
       leadingBlocker = name
     }
-    if (state === 'guide' && hint && !notice) {
+    if (state === 'guide' && hint && priority > noticePriority) {
       notice = hint
       leadingNotice = name
+      noticePriority = priority
     }
   }
   const nearlyBlack = !area && luma <= 5 && brightness <= 5 && contrast <= 0.2
@@ -162,10 +164,11 @@ function evaluate(
     read('見かけの大きさ', `幅 ${percent(sides.fraction)}`, `${percent(frame.width - 0.25)}〜${percent(frame.width + 0.01)}が目安`,
       sides.fraction < frame.width - 0.25 || sides.fraction > frame.width + 0.01 ? 'guide' : 'pass',
       sides.fraction > frame.width + 0.01 ? '↗ スマートフォンを紙から離して' : '↘ スマートフォンを紙に近づけて')
+    const geometryPriority = margin >= guidance.border && luma >= guidance.paperLuma ? 1 : 0
     read('傾き', `${decimal(angle)}°`, `±${guidance.longAngle}°が目安`, Math.abs(angle) > guidance.longAngle ? 'guide' : 'pass',
-      angle < 0 ? '↻ スマートフォンを右に回して' : '↺ スマートフォンを左に回して')
+      angle < 0 ? '↻ スマートフォンを右に回して' : '↺ スマートフォンを左に回して', geometryPriority)
     read('台形のゆがみ', percent(sides.taper), `±${percent(guidance.longTaper)}が目安`, Math.abs(sides.taper) > guidance.longTaper ? 'guide' : 'pass',
-      sides.taper > 0 ? '↑ スマートフォンの上側を紙に近づけて' : '↓ スマートフォンの下側を紙に近づけて')
+      sides.taper > 0 ? '↑ スマートフォンの上側を紙に近づけて' : '↓ スマートフォンの下側を紙に近づけて', geometryPriority)
     read('紙端の直線性', percent(sides.lineError), '3.4% 以下が目安', sides.lineError > 0.034 ? 'guide' : 'pass', '紙を広げ、左右の端が見えるように')
     read('区間の切り抜き余白', percent(cropMargin), '0.5%未満の場合は撮影範囲を保持',
       useFullFrame ? 'guide' : 'pass', '左右の文字が入っているか確認してください')
