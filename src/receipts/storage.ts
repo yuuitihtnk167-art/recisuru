@@ -38,6 +38,19 @@ export type ReceiptDraft = {
   sources: AssetDraft[]
   display: AssetDraft
   thumbnail: AssetDraft
+  recipe?: ImageRecipe
+}
+
+export type ImageRecipe = { kind: 'sample' } | {
+  kind: 'capture'
+  finish: {
+    rect: { top: number; bottom: number; left: number; right: number }
+    x: number
+    y: number
+    scale: number
+    angle: number
+  } | null
+  seams: { fraction: number; cut?: number; x: number; scale: number; rotation: number; pivot?: number }[]
 }
 
 type ImageVersion = {
@@ -48,7 +61,7 @@ type ImageVersion = {
   sourceAssetIds: string[]
   displayAssetIds: string[]
   recipeVersion: 1
-  recipe: { kind: 'sample' }
+  recipe: ImageRecipe
 }
 
 type PageToken = { datasetId: string; revision: number; group: 'dated' | 'undated'; key?: IDBValidKey }
@@ -160,7 +173,7 @@ export async function saveReceipt(draft: ReceiptDraft) {
     const sourceAssetIds = draft.sources.map((asset) => asset.assetId)
     const version: ImageVersion = {
       datasetId, receiptId, imageVersionId, createdAt, sourceAssetIds, displayAssetIds: [draft.display.assetId],
-      recipeVersion: 1, recipe: { kind: 'sample' },
+      recipeVersion: 1, recipe: draft.recipe ?? { kind: 'sample' },
     }
     const receipt: Receipt = {
       ...fields, datasetId, receiptId, dateKey: fields.purchaseDate ?? '', categoryId: null, categoryKey: '',
