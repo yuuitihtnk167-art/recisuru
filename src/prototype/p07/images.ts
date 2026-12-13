@@ -2,6 +2,7 @@ import { analysisRows, confirmCompensatedOverlap, detailColumns, findOverlap } f
 import type { PaperCorners } from './paperOutline'
 import { applyReceiptEdit, initialReceiptEdit, scaleReceiptEdit } from './receiptGeometry'
 import type { ReceiptEdit } from './receiptGeometry'
+import type { PrintImage, Similarity } from './printMatch'
 
 export const maxSegments = 6
 const maxResultPixels = 10_000_000
@@ -440,6 +441,102 @@ export function compareOverlap(previous: Shot, current: Shot, previousPose: Pose
   context.translate((moving.width - previewWidth) / 2, 0)
   drawSegment(context, current, previewWidth, currentSize, neutralPose, 0)
   return { fixed, moving, sharedHeight, currentHeight: currentSize.height, currentSize }
+}
+
+export function printImage(shot: Shot): PrintImage {
+  const size = cropSize(shot)
+  const factor = Math.min(216 / size.width, 384 / size.height)
+  const width = Math.round(size.width * factor), height = Math.round(size.height * factor)
+  const ctx = context2d(makeCanvas(width, height))
+  ctx.imageSmoothingQuality = 'high'
+  drawCrop(ctx, shot.image, shot.image.width, shot.image.height, shot.crop, width, height)
+  const rgba = ctx.getImageData(0, 0, width, height).data
+  const pixels = new Uint8Array(width * height)
+  for (let i = 0; i < pixels.length; i++) pixels[i] = rgba[4 * i + 1]
+  const fine = context2d(makeCanvas(width * 2, height * 2))
+  fine.imageSmoothingQuality = 'high'
+  drawCrop(fine, shot.image, shot.image.width, shot.image.height, shot.crop, width * 2, height * 2)
+  const data = fine.getImageData(0, 0, width * 2, height * 2).data
+  const detail = new Uint8Array(width * height * 4)
+  for (let i = 0; i < detail.length; i++) detail[i] = data[4 * i + 1]
+  return { pixels, width, height, detail }
+}
+
+// Convert the reduced-image similarity to the same pivot and units used by
+// the manual editor. Each crop has its own paper-based drawing scale.
+export function printPlacement(previous: Shot, current: Shot, first: PrintImage, second: PrintImage,
+  model: Similarity) {
+  const before = segmentSize(previous, 1), after = segmentSize(current, 1)
+  const shared = Math.min(before.height, after.height)
+  const unit = before.width / first.width
+  const base = initialSeamAdjustment(previous, current, 0.25)
+  const pivot = base.pivot! * after.height
+  const u = (second.width - 1) / 2, v = base.pivot! * second.height - 0.5
+  const { a, b, tx, ty } = model
+  const scale = Math.hypot(a, b) * unit * second.width / after.width
+  const rotation = Math.atan2(b, a)
+  const x = (a * u - b * v + tx - (first.width - 1) / 2) * unit
+  const fraction = (before.height + pivot - (b * u + a * v + ty + 0.5) * unit) / shared
+  return { ...base, x, scale, rotation, fraction }
+}
+
+// Check horizontal stroke contrast across the registered band, including
+// pixels that did not vote for the transform. A few repeated glyphs can
+// otherwise agree on the wrong line even after local refinement.
+export function strokeCorrelation(first: Shot, second: Shot, placement: SeamAdjustment) {
+  const width = 360
+  const before = segmentSize(first, width), after = segmentSize(second, width)
+  const overlap = Math.min(before.height, after.height) * placement.fraction
+  const height = Math.max(1, Math.ceil(overlap))
+  function band(shot: Shot, size: SegmentSize, pose: Pose, top: number) {
+    const ctx = context2d(makeCanvas(width, height))
+    drawSegment(ctx, shot, width, size, pose, top)
+    return ctx.getImageData(0, 0, width, height).data
+  }
+  const a = band(first, before, neutralPose, overlap - before.height)
+  const b = band(second, after, placement, 0)
+  let aa = 0, bb = 0, ab = 0
+  for (let y = Math.ceil(height * 0.2); y < height * 0.8; y++) {
+    for (let x = 55; x < width - 55; x++) {
+      const i = 4 * (y * width + x) + 1
+      const u = a[i] - a[i + 12], v = b[i] - b[i + 12]
+      aa += u * u
+      bb += v * v
+      ab += u * v
+    }
+  }
+  return aa && bb ? ab / Math.sqrt(aa * bb) : 0
+}
+
+// Locate a low-ink row in the actual aligned images, including any earlier
+// rotations. Use both sides of the seam to avoid cutting through a glyph.
+export function printCut(previous: Shot, current: Shot, pose: Pose, adjustment: SeamAdjustment) {
+  const width = 320
+  const before = segmentSize(previous, width), after = segmentSize(current, width)
+  const overlap = Math.min(before.height, after.height) * adjustment.fraction
+  const height = Math.max(1, Math.ceil(overlap))
+  const ink = new Float32Array(height)
+  for (const [shot, size, transform, top] of [
+    [previous, before, pose, overlap - segmentCenterBottom(before.height, pose)],
+    [current, after, adjustment, 0],
+  ] as const) {
+    const ctx = context2d(makeCanvas(width, height))
+    ctx.imageSmoothingQuality = 'high'
+    drawSegment(ctx, shot, width, size, transform, top)
+    const data = ctx.getImageData(0, 0, width, height).data
+    for (let y = 0; y < height; y++) {
+      for (let x = 12; x < width - 12; x++) {
+        const i = (y * width + x) * 4 + 1
+        ink[y] += Math.abs(data[i] - data[i - 4])
+      }
+    }
+  }
+  let best = Infinity, cut = 0.5
+  for (let y = Math.ceil(height * 0.3); y < height * 0.7; y++) {
+    const value = ink[y - 1] + ink[y] + ink[y + 1] + Math.abs(y - height / 2)
+    if (value < best) { best = value; cut = y / height }
+  }
+  return cut
 }
 
 export function compareSegments(previous: Shot, current: Shot) {

@@ -5,11 +5,12 @@ import type { CaptureDiagnostics } from './captureQuality'
 import {
   analyzeFrame, captureFrame, changesPose, compareSegments, createResult, guideFrame,
   initialSeamAdjustment, makeSamplers, maxManualOverlap, maxSegments, measurePaperWidth, minManualOverlap,
-  neutralPose, overlapPreview, rebaseSeamAdjustment, segmentSourceWidth,
+  neutralPose, overlapPreview, printCut, rebaseSeamAdjustment, segmentSourceWidth,
 } from './images'
 import type { SeamAdjustment, Shot } from './images'
 import { ImagePreview } from './ImagePreview'
 import { prepareLongSegment } from './longSegment'
+import { usePrintAlignment } from './usePrintAlignment'
 import { QualityDiagnostics, recentReadingLimit } from './QualityDiagnostics'
 import { hasImageInReceiptCrop, initialReceiptEdit, ReceiptEditor, renderReceiptEdit, scaleReceiptEdit } from './ReceiptEditor'
 import type { ReceiptEdit } from './ReceiptEditor'
@@ -70,33 +71,41 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
       : 1 / (previous.guideWidth ?? previous.image.width * frame.width)
   )
   const seams = useMemo(() => stitchShots.slice(1).map((shot, index) => compareSegments(stitchShots[index], shot)), [stitchShots])
+  const print = usePrintAlignment(stitchShots)
+  const matching = print.some(entry => !entry)
   const resolvedSeams = useMemo(() => seams.reduce<ResolvedSeam[]>((resolved, seam, index) => {
     const previous = stitchShots[index], current = stitchShots[index + 1]
     const precedingPose = resolved.at(-1)?.adjustment ?? neutralPose
     const saved = manual[index]?.at(-1)
-    const initial = saved?.adjustment ?? initialSeamAdjustment(previous, current,
+    const feature = print[index]?.adjustment
+    const initial = saved?.adjustment ?? feature ?? initialSeamAdjustment(previous, current,
       seam.score >= 0.6 ? seam.fraction : overlayFraction)
     const adjusted = rebaseSeamAdjustment(previous, current, initial, saved?.precedingPose ?? neutralPose, precedingPose)
     const fraction = Math.max(minManualOverlap, Math.min(maxManualOverlap, adjusted.fraction))
     const alignmentChanged = Math.abs(fraction - adjusted.fraction) > 0.000001
-    const needsReview = alignmentChanged || (!saved && (!seam.confident || changesPose(precedingPose)
-      || Boolean(previous.reviewSeam || current.reviewSeam)))
-    const cut = !saved && !needsReview ? seam.cut : undefined
+    const unsafe = Math.abs(adjusted.rotation) > Math.PI / 15 || Math.abs(adjusted.x) > 0.4
+      || adjusted.scale < 0.5 || adjusted.scale > 2
+    const needsReview = alignmentChanged || (!saved && (unsafe || print[index]?.conflict || (!feature &&
+      (!seam.confident || Boolean(previous.reviewSeam || current.reviewSeam)))
+      || (changesPose(precedingPose) && (Boolean(manual[index - 1]?.at(-1)) || resolved[index - 1]?.needsReview))))
+    const cut = !saved && !needsReview && !matching
+      ? feature || changesPose(precedingPose) ? printCut(previous, current, precedingPose, adjusted) : seam.cut
+      : undefined
     resolved.push({ adjustment: { ...adjusted, fraction, cut }, needsReview, alignmentChanged })
     return resolved
-  }, []), [stitchShots, seams, manual, overlayFraction])
+  }, []), [stitchShots, seams, manual, overlayFraction, print, matching])
   const unresolvedIndex = resolvedSeams.findIndex((seam) => seam.needsReview)
   const unresolved = unresolvedIndex >= 0
   const seamIndex = selectedSeam === undefined ? unresolvedIndex : selectedSeam ?? -1
   const short = shots.length === 1
   const result = useMemo(() => {
-    if (shots.length < 2 || shooting || pending || (unresolved && !reviewingReceipt)) return {}
+    if (shots.length < 2 || shooting || pending || matching || (unresolved && !reviewingReceipt)) return {}
     try {
       return { image: createResult(stitchShots, resolvedSeams.map((seam) => seam.adjustment)) }
     } catch (error) {
       return { error: error instanceof Error ? error.message : '合成を続けられませんでした。' }
     }
-  }, [stitchShots, shots.length, shooting, pending, unresolved, resolvedSeams, reviewingReceipt])
+  }, [stitchShots, shots.length, shooting, pending, unresolved, resolvedSeams, reviewingReceipt, matching])
   const shortResult = useShortReceipt(short ? shots[0] : undefined)
   const finishSource = shortResult?.canvas ?? result.image?.canvas
   const initialFinish = useMemo(() => finishSource && initialReceiptEdit(finishSource, shortResult?.rect), [finishSource, shortResult])
@@ -291,6 +300,12 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
     ...seams.map((seam, index) => `継ぎ目 ${index + 1} ${resolvedSeams[index].needsReview ? '確認待ち'
       : manual[index]?.at(-1) ? '手動' : '自動候補'} ${Math.round((resolvedSeams[index].needsReview && !manual[index]?.at(-1)
       ? seam.fraction : resolvedSeams[index].adjustment.fraction) * 100)}%、一致度 ${seam.score.toFixed(2)}、候補差 ${seam.margin.toFixed(2)}、細部 ${seam.detail?.toFixed(2) ?? '—'}${seam.compensated ? '、明暗差を補正して照合' : ''}`),
+    ...print.map((entry, i) => {
+      const pose = entry?.adjustment
+      return `印字照合 ${i + 1} ${entry?.reason ?? '処理中'}、支持点 ${entry?.count ?? 0}/${entry?.matches ?? 0}、誤差 ${entry?.error?.toFixed(2) ?? '—'} px、${Math.round(entry?.elapsed ?? 0)} ms`
+        + (entry?.verified ? `、再確認 ${entry.verified} 点、印字相関 ${entry.correlation?.toFixed(2) ?? '—'}` : '')
+        + (pose ? `、倍率 ${pose.scale.toFixed(3)}、回転 ${(pose.rotation * 180 / Math.PI).toFixed(2)}°、重なり ${(pose.fraction * 100).toFixed(1)}%` : '')
+    }),
     ...(result.image ? [`結果 ${result.image.outputSize.width}×${result.image.outputSize.height}、確認表示 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
     `CanvasのRGBA理論量 ${((shots.reduce((bytes, shot) => bytes + shot.image.width * shot.image.height * 4, 0)
       + stitchShots.reduce((bytes, shot, index) => bytes + (shot.image === shots[index].image ? 0 : shot.image.width * shot.image.height * 4), 0)
@@ -380,7 +395,8 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
             setSelectedSeam(undefined)
           }} />
       )}
-      {!finishing && !shooting && !pending && shots.length > 0 && (
+      {matching && !shooting && !pending && <p role="status">印字を照合しています…</p>}
+      {!matching && !finishing && !shooting && !pending && shots.length > 0 && (
         <>
           <h2>{receiptComplete ? 'レシート全体を確定しました' : short ? '撮影結果を確認' : '合成結果を確認'}</h2>
           {!short && !receiptComplete && (
