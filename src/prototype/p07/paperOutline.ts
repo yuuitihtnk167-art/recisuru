@@ -121,10 +121,7 @@ function supportedEdges(corners: PaperCorners, gray: Uint8Array, width: number, 
   })
 }
 
-export function detectPaperOutline(image: HTMLCanvasElement, live = false): PaperCorners | null {
-  const scale = Math.min(1, 480 / Math.max(image.width, image.height))
-  const width = Math.round(image.width * scale)
-  const height = Math.round(image.height * scale)
+export function samplePaperGray(image: HTMLCanvasElement, width: number, height: number) {
   const ctx = context2d(makeCanvas(width, height), { willReadFrequently: true })
   ctx.drawImage(image, 0, 0, width, height)
   const { data } = ctx.getImageData(0, 0, width, height)
@@ -133,6 +130,14 @@ export function detectPaperOutline(image: HTMLCanvasElement, live = false): Pape
     gray[i] = (77 * data[i * 4] + 150 * data[i * 4 + 1] + 29 * data[i * 4 + 2]) >> 8
   }
 
+  return gray
+}
+
+export function detectPaperOutline(image: HTMLCanvasElement, live = false): PaperCorners | null {
+  const scale = Math.min(1, 480 / Math.max(image.width, image.height))
+  const width = Math.max(1, Math.round(image.width * scale))
+  const height = Math.max(1, Math.round(image.height * scale))
+  const gray = samplePaperGray(image, width, height)
   const threshold = otsuThreshold(gray)
   const visited = new Uint8Array(gray.length)
   const queue = new Int32Array(gray.length)

@@ -4,6 +4,40 @@ import { installLongReceiptCamera } from './p10Camera'
 import type { Receipt } from '../../src/receipts/storage'
 import { createHash } from 'node:crypto'
 
+test('画像の大半を占める短尺も四辺を合わせ、手動調整を開き直しても保持する', async ({ page }) => {
+  await page.goto('/?view=import')
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 520
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#223344'
+    ctx.fillRect(0, 0, 320, 520)
+    ctx.fillStyle = 'white'
+    ctx.fillRect(10, 12, 300, 496)
+    ctx.fillStyle = 'black'
+    ctx.fillText('ITEM 100', 11, 24)
+    ctx.fillText('END', 280, 506)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'receipt.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  })
+  const adjust = page.getByText('仕上がりを調整')
+  await adjust.click()
+  const rect = page.locator('.p07-rect-mask rect')
+  await expect(rect).toHaveAttribute('x', '7')
+  await expect(rect).toHaveAttribute('y', '9')
+  await expect(rect).toHaveAttribute('width', '306')
+  await expect(rect).toHaveAttribute('height', '502')
+  await page.getByRole('button', { name: '左辺' }).press('ArrowLeft')
+  const left = await rect.getAttribute('x')
+  expect(Number(left)).toBeLessThan(7)
+  await page.getByText('仕上がりを確認').click()
+  await adjust.click()
+  await expect(rect).toHaveAttribute('x', left!)
+})
+
 for (const format of ['jpeg', 'png', 'webp']) {
   test(`${format}を1枚選び、回転して保存しても原本は同じバイト列`, async ({ page }) => {
     await page.goto('/')

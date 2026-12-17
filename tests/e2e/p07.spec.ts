@@ -90,6 +90,8 @@ test('共通入口から続けて3区間を撮り、各回の重ね帯を経て�
       await page.getByRole('button', { name: '撮影を続ける' }).click()
       await expect(page.getByText(`${count} 区間を撮影済み`)).toBeVisible()
       await expect(page.locator('.p07-overlap img')).toBeVisible()
+      await expect(page.locator('.p07-overlap img')).toHaveCSS('opacity', '0.8')
+      expect(await page.locator('.p07-overlap').evaluate(band => band.style.height)).toBe('25%')
     }
   }
   await page.getByRole('button', { name: '撮影を完了' }).click()

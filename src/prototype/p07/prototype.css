@@ -369,7 +369,7 @@
   position: absolute;
   inset: auto auto 0 50%;
   block-size: auto;
-  opacity: 0.60;
+  opacity: 0.80;
   transform: translateX(-50%);
 }
 

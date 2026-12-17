@@ -16,7 +16,7 @@ async function prepareFile(file: File) {
   const { image, width, height } = await decodeImage(blob)
   const original: AssetDraft = { assetId: crypto.randomUUID(), blob, width, height, role: 'original' }
   const corrected = correctSingleImage({ image })
-  return { original, image, source: displaySource([corrected.canvas]), rect: corrected.rect }
+  return { original, image, source: displaySource([corrected.canvas]), rect: corrected.outline ? corrected.rect : undefined }
 }
 
 export function ImportReceipt() {

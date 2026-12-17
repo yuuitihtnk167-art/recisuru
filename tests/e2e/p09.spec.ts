@@ -33,9 +33,12 @@ function installShortCamera() {
   } })
 }
 
-test('短尺の撮影原本と調整後の画像を保存し、一覧から同じレシートを開く', async ({ page }) => {
+test('オフライン起動後も短尺の撮影原本と調整後の画像を保存し、一覧から同じレシートを開く', async ({ page, context }) => {
   await page.addInitScript(installShortCamera)
   await page.goto('/')
+  await page.evaluate(async () => { await navigator.serviceWorker.ready })
+  await context.setOffline(true)
+  await page.reload()
   await page.getByRole('link', { name: 'レシートを撮影', exact: true }).click()
   await page.getByRole('button', { name: 'カメラを開く', exact: true }).click()
   await page.getByRole('button', { name: '撮影', exact: true }).click()

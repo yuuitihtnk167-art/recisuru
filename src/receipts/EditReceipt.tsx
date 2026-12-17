@@ -71,7 +71,8 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
   return <main className="p07">
     <h1>{title}</h1>
     {busy ? <p role="status">画像を処理しています</p> : editing ?
-      <ReceiptEditor image={canvas} initial={initial} saved={edit} onBack={value => { setEdit(value); setEditing(false) }} />
+      <ReceiptEditor image={canvas} initial={initial} saved={edit} autoCrop={Boolean(choose) || base !== source}
+        onBack={value => { setEdit(value); setEditing(false) }} />
       : <>
         {base !== source && <p role="status">原本から作り直しました。{long ? '範囲と継ぎ目' : '範囲'}を確認してください。</p>}
         <ImagePreview canvas={preview} label="編集後のプレビュー" />

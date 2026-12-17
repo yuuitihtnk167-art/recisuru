@@ -24,12 +24,19 @@ test('分割撮影では台形の注意中も撮影でき、両側を補正し�
     const bands = [0, 0]
     const previous = [false, false]
     const paperWidths: number[] = []
+    const marksBounds = { left: width, right: 0, top: height, bottom: 0 }
     for (let y = 0; y < height; y++) {
       const marks = [0, 0]
       let first = -1, last = -1
       for (let x = 0; x < width; x++) {
         const i = (y * width + x) * 4
-        if (mark(i)) marks[x < width / 2 ? 0 : 1]++
+        if (mark(i)) {
+          marks[x < width / 2 ? 0 : 1]++
+          marksBounds.left = Math.min(marksBounds.left, x)
+          marksBounds.right = Math.max(marksBounds.right, x)
+          marksBounds.top = Math.min(marksBounds.top, y)
+          marksBounds.bottom = Math.max(marksBounds.bottom, y)
+        }
         if (background(i)) backgrounds++
         if (pixels[i] > 200 && pixels[i + 1] > 200 && pixels[i + 2] > 200) {
           if (first < 0) first = x
@@ -42,13 +49,27 @@ test('分割撮影では台形の注意中も撮影でき、両側を補正し�
       }
       if (y > height * 0.1 && y < height * 0.9 && y % 31 === 0 && last > first) paperWidths.push(last - first)
     }
-    return { bands, backgroundShare: backgrounds / (width * height), spread: (Math.max(...paperWidths) - Math.min(...paperWidths)) / width }
+    return { bands, marksBounds, backgroundShare: backgrounds / (width * height), spread: (Math.max(...paperWidths) - Math.min(...paperWidths)) / width }
   })
   expect(report.bands).toEqual([6, 6])
   expect(report.backgroundShare).toBeLessThan(0.14)
   expect(report.spread).toBeLessThan(0.04)
   await page.getByRole('button', { name: '仕上がりを調整', exact: true }).click()
   await expect(page.getByRole('button', { name: '右辺', exact: true })).toBeVisible()
+  const frame = await page.locator('.p07-rect-mask').evaluate(svg => {
+    const rect = svg.querySelector('rect')!
+    const [x, y, w, h] = ['x', 'y', 'width', 'height'].map(name => Number(rect.getAttribute(name)))
+    const [, , width, height] = svg.getAttribute('viewBox')!.split(' ').map(Number)
+    return { x, y, w, h, width, height }
+  })
+  expect(frame.x).toBeGreaterThan(0)
+  expect(frame.y).toBeGreaterThan(0)
+  expect(frame.x + frame.w).toBeLessThan(frame.width)
+  expect(frame.y + frame.h).toBeLessThan(frame.height)
+  expect(frame.x).toBeLessThan(report.marksBounds.left)
+  expect(frame.y).toBeLessThan(report.marksBounds.top)
+  expect(frame.x + frame.w).toBeGreaterThan(report.marksBounds.right)
+  expect(frame.y + frame.h).toBeGreaterThan(report.marksBounds.bottom)
 })
 
 test('補正範囲を超える台形でも撮影でき、合成と切り抜きを自動採用しない', async ({ page }) => {

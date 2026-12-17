@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { ImagePreview } from './ImagePreview'
+import { suggestFinishCrop } from './finishCrop'
 import { context2d, makeCanvas } from './images'
 import { applyReceiptEdit } from './receiptGeometry'
 import type { ReceiptEdit } from './receiptGeometry'
@@ -45,14 +46,16 @@ export function renderReceiptEdit(image: HTMLCanvasElement, edit: ReceiptEdit) {
   return canvas
 }
 
-export function ReceiptEditor({ image, initial, saved, onBack, onSeams }: {
+export function ReceiptEditor({ image, initial, saved, onBack, onSeams, autoCrop = true }: {
+  autoCrop?: boolean
   image: HTMLCanvasElement
   initial: ReceiptEdit
   saved: ReceiptEdit | null
   onBack: (edit: ReceiptEdit | null) => void
   onSeams?: (edit: ReceiptEdit | null) => void
 }) {
-  const [edit, setEdit] = useState(saved ?? initial)
+  const [suggestion] = useState(() => autoCrop && !saved ? suggestFinishCrop(image, initial) : initial)
+  const [edit, setEdit] = useState(saved ?? suggestion)
   const latest = useRef(edit)
   const stage = useRef<HTMLDivElement>(null)
   const pointers = useRef(new Map<number, Point>())
@@ -189,7 +192,7 @@ export function ReceiptEditor({ image, initial, saved, onBack, onSeams }: {
       {!hasImageInReceiptCrop(image, edit) && <p role="alert">切り抜き枠の中に画像を戻してください。</p>}
       <div className="p07-actions">
         {onSeams && <button type="button" onClick={() => onSeams(kept)}>継ぎ目調整に戻る</button>}
-        <button type="button" onClick={() => update(initial)}>元に戻す</button>
+        <button type="button" onClick={() => update(suggestion)}>元に戻す</button>
         <button type="button" className="p07-primary" onClick={() => onBack(kept)}>仕上がりを確認</button>
       </div>
     </section>
