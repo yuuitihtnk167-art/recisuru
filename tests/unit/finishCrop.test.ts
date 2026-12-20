@@ -22,6 +22,17 @@ it('protects the outermost displaced segment and a side that touches the frame',
   expect(paperInsets(pixels, 200, 1200)).toEqual({ left: 6, right: 0, top: 13, bottom: 16 })
 })
 
+it('reports a bottom search limit without changing the crop', () => {
+  const pixels = sheet(280)
+  pixels.fill(40, 180 * 200)
+  const log: string[] = []
+  const result = paperInsets(pixels, 200, 280, log)
+  expect(result).toEqual(paperInsets(pixels, 200, 280))
+  expect(result.bottom).toBe(0)
+  expect(log).toContain('下辺 不採用 0px（探索上限到達）')
+  expect(log).toContain('上辺 採用 13px（5帯一致・余白保護）')
+})
+
 it('keeps low contrast backgrounds and full bleed paper', () => {
   for (const background of [205, 230]) {
     expect(paperInsets(sheet(280, background), 200, 280)).toEqual({ left: 0, right: 0, top: 0, bottom: 0 })

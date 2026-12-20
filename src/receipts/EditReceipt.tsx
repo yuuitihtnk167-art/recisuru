@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ReceiptEditor, hasImageInReceiptCrop, initialReceiptEdit, renderReceiptEdit, scaleReceiptEdit } from '../prototype/p07/ReceiptEditor'
 import type { ReceiptEdit } from '../prototype/p07/ReceiptEditor'
+import { useStraightening } from '../prototype/p07/useStraightening'
 import { ImagePreview } from '../prototype/p07/ImagePreview'
 import { loadSource, rotateSource } from './editSource'
 import type { Detail, Source } from './editSource'
@@ -22,11 +23,16 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
 }) {
   const [base, setBase] = useState(source)
   const [turns, setTurns] = useState(0)
-  const [edit, setEdit] = useState<ReceiptEdit | null>(() => rect ? initialReceiptEdit(source.canvas, rect) : null)
+  const [originalEdit, setOriginalEdit] = useState<ReceiptEdit | null>(() => rect ? initialReceiptEdit(source.canvas, rect) : null)
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const rotated = useMemo(() => rotateSource(base, turns)!, [base, turns])
+  // Opening a saved version must display its existing pixels. Only an explicit
+  // rebuild from the original segments produces a new correction candidate.
+  const straight = useStraightening(base === source ? undefined : base)
+  const edit = straight.enabled ? straight.edit : originalEdit
+  const setEdit = straight.enabled ? straight.saveEdit : setOriginalEdit
+  const rotated = useMemo(() => rotateSource(straight.source ?? base, turns)!, [straight.source, base, turns])
   const { canvas } = rotated
   const initial = useMemo(() => initialReceiptEdit(canvas), [canvas])
   const preview = useMemo(() => edit ? renderReceiptEdit(canvas, edit) : canvas, [canvas, edit])
@@ -39,7 +45,7 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
     try {
       setBase(await original())
       setTurns(0)
-      setEdit(null)
+      setOriginalEdit(null)
     } catch { setError('原本を開けませんでした。保存済みの画像は保持されています。') }
     finally { setBusy(false) }
   }
@@ -71,7 +77,8 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
   return <main className="p07">
     <h1>{title}</h1>
     {busy ? <p role="status">画像を処理しています</p> : editing ?
-      <ReceiptEditor image={canvas} initial={initial} saved={edit} autoCrop={Boolean(choose) || base !== source}
+      <ReceiptEditor key={String(straight.enabled)} straight={turns === 0 ? straight.control : undefined}
+        saveCurrent={setEdit} diagnostics={new URLSearchParams(window.location.search).get('diagnostics') === '1'} image={canvas} initial={initial} saved={edit} autoCrop={Boolean(choose) || base !== source}
         onBack={value => { setEdit(value); setEditing(false) }} />
       : <>
         {base !== source && <p role="status">原本から作り直しました。{long ? '範囲と継ぎ目' : '範囲'}を確認してください。</p>}

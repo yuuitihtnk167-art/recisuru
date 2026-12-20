@@ -16,6 +16,7 @@ import { hasImageInReceiptCrop, initialReceiptEdit, ReceiptEditor, renderReceipt
 import type { ReceiptEdit } from './ReceiptEditor'
 import { SeamRecovery } from './SeamRecovery'
 import { useShortReceipt } from './ShortReceipt'
+import { useStraightening } from './useStraightening'
 import { useCamera } from './useCamera'
 import './prototype.css'
 
@@ -46,7 +47,7 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
   const [overlayFraction, setOverlayFraction] = useState(0.25)
   const [actualSize, setActualSize] = useState(false)
   const [finishing, setFinishing] = useState(false)
-  const [finishEdit, setFinishEdit] = useState<ReceiptEdit | null>(null)
+  const [originalEdit, setFinishEdit] = useState<ReceiptEdit | null>(null)
   const [captureError, setCaptureError] = useState('')
   const [saveError, setSaveError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -108,7 +109,9 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
     }
   }, [stitchShots, shots.length, shooting, pending, unresolved, resolvedSeams, reviewingReceipt, matching])
   const shortResult = useShortReceipt(short ? shots[0] : undefined)
-  const finishSource = shortResult?.canvas ?? result.image?.canvas
+  const straight = useStraightening(result.image)
+  const finishSource = shortResult?.canvas ?? straight.source?.canvas
+  const finishEdit = straight.enabled ? straight.edit : originalEdit
   const initialFinish = useMemo(() => finishSource && initialReceiptEdit(finishSource, shortResult?.rect), [finishSource, shortResult])
   const appliedFinish = useMemo(() => finishSource && finishEdit
     ? scaleReceiptEdit(finishEdit, finishSource.width, finishSource.height) : null, [finishSource, finishEdit])
@@ -199,7 +202,7 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
       const { profile, detail } = checked.useFullFrame ? analyzeFrame(checked.inspected.sample, crop, session.samplers.profile,
         { width: element.videoWidth, height: element.videoHeight }) : checked.inspected
       setPending(captureFrame(element, crop, profile, detail, {
-        liveOutline: checked.outline ?? undefined, guideWidth: frame.width,
+        diagnostics: showDiagnostics, liveOutline: checked.outline ?? undefined, guideWidth: frame.width,
         reviewSeam: checked.reviewSeam, useFullFrame: checked.useFullFrame,
       }))
       setShooting(false)
@@ -241,10 +244,16 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
     setManual((previous) => ({ ...previous, [index]: previous[index]?.slice(0, -1) }))
   }
 
-  function closeFinish(edit: ReceiptEdit | null) {
+  function rememberFinish(edit: ReceiptEdit | null) {
     if (!finishSource) return
     // Retain the adjustment in image-relative coordinates when seams change the output size.
-    setFinishEdit(edit && scaleReceiptEdit(edit, 1 / finishSource.width, 1 / finishSource.height))
+    const relative = edit && scaleReceiptEdit(edit, 1 / finishSource.width, 1 / finishSource.height)
+    if (straight.enabled) straight.saveEdit(relative)
+    else setFinishEdit(relative)
+  }
+
+  function closeFinish(edit: ReceiptEdit | null) {
+    rememberFinish(edit)
     setFinishing(false)
     setActualSize(false)
   }
@@ -278,7 +287,7 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
     setSaving(true)
     setSaveError('')
     try {
-      const renderPages = result.image?.renderPages
+      const renderPages = straight.source?.renderPages
       const destination = await onSave({ originals: shots.map((shot) => shot.image), image: finished, guideWidth: frameWidth,
         finish: finishEdit, seams: resolvedSeams.map((seam) => seam.adjustment),
         displayPages: renderPages ? () => renderPages(finishEdit) : undefined })
@@ -308,6 +317,9 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
         + (pose ? `、倍率 ${pose.scale.toFixed(3)}、回転 ${(pose.rotation * 180 / Math.PI).toFixed(2)}°、重なり ${(pose.fraction * 100).toFixed(1)}%` : '')
     }),
     ...(result.image ? [`結果 ${result.image.outputSize.width}×${result.image.outputSize.height}、確認表示 ${result.image.canvas.width}×${result.image.canvas.height}、描画 ${result.image.milliseconds.toFixed(1)} ms`] : []),
+    ...(showDiagnostics && straight.control?.metrics ? [straight.control.metrics] : []),
+    ...(result.image?.plan.diagnostics ?? []),
+    ...stitchShots.flatMap((shot, i) => shot.paperLog?.map(line => `区間 ${i + 1} ${line}`) ?? []),
     `CanvasのRGBA理論量 ${((shots.reduce((bytes, shot) => bytes + shot.image.width * shot.image.height * 4, 0)
       + stitchShots.reduce((bytes, shot, index) => bytes + (shot.image === shots[index].image ? 0 : shot.image.width * shot.image.height * 4), 0)
       + (result.image ? result.image.canvas.width * result.image.canvas.height * 4 : 0)) / 1024 ** 2).toFixed(1)} MiB（映像・描画中の複製を除く）`,
@@ -390,7 +402,8 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
         </>
       )}
       {finishing && finishSource && initialFinish && (
-        <ReceiptEditor image={finishSource} initial={initialFinish} saved={appliedFinish} onBack={closeFinish}
+        <ReceiptEditor key={String(straight.enabled)} straight={straight.control} saveCurrent={rememberFinish}
+          diagnostics={showDiagnostics} image={finishSource} initial={initialFinish} saved={appliedFinish} onBack={closeFinish}
           onSeams={short ? undefined : (edit) => {
             closeFinish(edit)
             setSelectedSeam(undefined)
@@ -450,7 +463,7 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
                 {short && !receiptComplete && <button type="button" onClick={() => openCamera(0)}>撮り直す</button>}
               </div>
               <ImagePreview canvas={finished} label={short ? 'レシートの仕上がり' : '合成結果'} originalSize={actualSize} />
-              {result.image?.renderPages && <p>確認画面では縮小表示しています。保存後は画像を縦につなげて原寸の情報を確認できます。</p>}
+              {straight.source?.renderPages && <p>確認画面では縮小表示しています。保存後は画像を縦につなげて原寸の情報を確認できます。</p>}
               {!receiptComplete && reviewingReceipt && unresolved && (
                 <p role="status">確認が必要な継ぎ目を含んでいます。文字の欠けや重複を全体で確認してください。</p>
               )}
@@ -475,7 +488,7 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
           </details>}
           {!short && (!onSave || showDiagnostics) && <details className="p07-settings">
             <summary>検証記録</summary>
-            <ul>{metrics.map((line) => <li key={line}>{line}</li>)}</ul>
+            <ul>{metrics.map((line, i) => <li key={i}>{line}</li>)}</ul>
             <button type="button" onClick={async () => {
               try {
                 await navigator.clipboard.writeText(metrics.join('\n'))

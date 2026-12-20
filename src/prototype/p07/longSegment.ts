@@ -86,11 +86,12 @@ function prepare(shot: Shot): Prepared {
     left: left / canvas.width, top: rect.top / canvas.height, width: (right - left) / canvas.width,
     height: (rect.bottom - rect.top) / canvas.height, rotation: 0,
   }
-  const paperArea = findSegmentPaper(canvas, crop)
+  const paperLog = shot.paperLog && [...shot.paperLog, '透視補正後の再検出（左右は投影枠を優先）']
+  const paperArea = findSegmentPaper(canvas, crop, paperLog)
   // The projected sides define the safe horizontal crop, including padding.
   // Brightness analysis only controls the outer top and bottom.
   return { ...measured, shot: {
-    ...shot, image: canvas, crop, paperWidth, rectified: true, reviewSeam: false,
+    ...shot, image: canvas, crop, paperLog, paperWidth, rectified: true, reviewSeam: false,
     guideWidth: shot.guideWidth && shot.guideWidth * paperWidth / ((topWidth + bottomWidth) / 2 / aspect * image.width),
     paperArea: { ...paperArea, left: 0, right: 1 },
   } }
