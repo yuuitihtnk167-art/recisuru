@@ -23,6 +23,7 @@ export type Shot = {
   reviewSeam?: boolean
   liveOutline?: PaperCorners
   rectified?: boolean
+  paperLog?: string[]
   paperArea?: { left: number; right: number; top: number; bottom: number; bleed: number }
 }
 
@@ -133,6 +134,7 @@ export function scanPaperBands(
   context: CanvasRenderingContext2D,
   positions: number[],
   requireBackground = false,
+  log?: string[],
 ) {
   const { width, height } = context.canvas
   context.drawImage(video, 0, 0, width, height)
@@ -159,7 +161,11 @@ export function scanPaperBands(
           edge = x
         }
       }
-      if (edge === null) return null
+      const side = direction === 1 ? '左' : '右'
+      if (edge === null) {
+        log?.push(`${side} y=${center} x=${from}〜${to - 1} 上限まで探索・明暗差20超なし`)
+        return null
+      }
       let weight = 0
       let weightedPosition = 0
       for (let x = Math.max(2, edge - 2); x <= Math.min(width - 3, edge + 2); x++) {
@@ -167,6 +173,7 @@ export function scanPaperBands(
         weightedPosition += (x + 0.5) * strength
         weight += strength
       }
+      log?.push(`${side} y=${center} x=${(weightedPosition / weight).toFixed(2)} 明暗差${best.toFixed(1)} 候補（全域${from}〜${to - 1}探索・端点${edge === from || edge === to - 1 ? '一致' : '以外'}）`)
       return weightedPosition / weight
     }
 
@@ -189,8 +196,8 @@ export function scanPaperBands(
   return positions.map((position) => scanBand(Math.round(height * position)))
 }
 
-export function locatePaperEdges(video: CanvasImageSource, context: CanvasRenderingContext2D) {
-  const [upper, middle, lower] = scanPaperBands(video, context, [0.28, 0.5, 0.72])
+export function locatePaperEdges(video: CanvasImageSource, context: CanvasRenderingContext2D, log?: string[]) {
+  const [upper, middle, lower] = scanPaperBands(video, context, [0.28, 0.5, 0.72], false, log)
   if (!upper || !middle || !lower) return null
   const left = (upper.left + lower.left) / 2
   const right = (upper.right + lower.right) / 2
@@ -255,7 +262,7 @@ export function alignCrop(
 
 export function captureFrame(
   video: HTMLVideoElement, crop: Crop, profile: Float32Array, detail: Float32Array,
-  options: { guideWidth: number; liveOutline?: PaperCorners; reviewSeam: boolean; useFullFrame: boolean },
+  options: { diagnostics?: boolean; guideWidth: number; liveOutline?: PaperCorners; reviewSeam: boolean; useFullFrame: boolean },
 ): Shot {
   const start = performance.now()
   const { videoWidth, videoHeight } = video
@@ -263,25 +270,29 @@ export function captureFrame(
   const image = makeCanvas(Math.round(videoWidth * scale), Math.round(videoHeight * scale))
   context2d(image).drawImage(video, 0, 0, image.width, image.height)
   const paperFraction = measurePaperWidth(image, edgeContext())
+  const paperLog = options.diagnostics ? [] as string[] : undefined
+  if (options.useFullFrame) paperLog?.push('全画面指定で四辺の探索なし・全幅保持')
   return {
     image, crop, profile, detail, sourceWidth: videoWidth, sourceHeight: videoHeight,
     liveOutline: options.liveOutline,
     guideWidth: options.guideWidth * image.width,
     paperWidth: paperFraction === undefined ? undefined : paperFraction * image.width,
     reviewSeam: options.reviewSeam || paperFraction === undefined,
-    paperArea: options.useFullFrame ? undefined : findSegmentPaper(image, crop),
+    paperLog,
+    paperArea: options.useFullFrame ? undefined : findSegmentPaper(image, crop, paperLog),
     elapsedMs: performance.now() - start,
   }
 }
 
-export function findSegmentPaper(image: HTMLCanvasElement, crop: Crop) {
+export function findSegmentPaper(image: HTMLCanvasElement, crop: Crop, log?: string[]) {
   const rotationMargin = Math.abs(Math.sin(crop.rotation)) * crop.width * image.width / (2 * image.height)
   const bleed = Math.max(0, Math.min(crop.top, 1 - crop.top - crop.height) - rotationMargin) / crop.height
   const expanded = { ...crop, top: crop.top - bleed * crop.height, height: crop.height * (1 + 2 * bleed) }
   const sample = makeCanvas(120, 160)
   const ctx = context2d(sample, { willReadFrequently: true })
   drawCrop(ctx, image, image.width, image.height, expanded, sample.width, sample.height)
-  const edges = locatePaperEdges(sample, edgeContext())
+  log?.push('左右 112×72 px・3帯')
+  const edges = locatePaperEdges(sample, edgeContext(), log)
   const { data } = ctx.getImageData(0, 0, sample.width, sample.height)
   const boundary = (fromTop: boolean) => {
     const bands = [26, 40, 54, 68, 82].map((left) => Array.from({ length: sample.height }, (_, index) => {
@@ -293,18 +304,32 @@ export function findSegmentPaper(image: HTMLCanvasElement, crop: Crop) {
       // Bright paper can still be visible around printed strokes in each band.
       return pixels.sort((a, b) => a - b)[9]
     }))
-    const transitions = bands.map((band) => {
+    const side = fromTop ? '上' : '下'
+    log?.push(`${side} 120×160 px・外端から4〜55行・明暗差＝紙基準−外側4行の最大値`)
+    const transitions = bands.map((band, index) => {
       const paper = band.slice(52, 108).sort((a, b) => a - b)[38]
-      if (paper < 100 || band.slice(0, 4).some((value) => value > paper - 43)) return -1
-      return band.findIndex((value, y) => y >= 4 && y < 56 && value >= paper - 28
+      const outside = band.slice(0, 4)
+      const reason = paper < 100 ? '紙基準100未満' : outside.some((value) => value > paper - 43) ? '明暗差43未満' : ''
+      const position = reason ? -1 : band.findIndex((value, y) => y >= 4 && y < 56 && value >= paper - 28
         && band.slice(y, y + 7).filter((item) => item >= paper - 33).length >= 6
         && band.slice(0, y).filter((item) => item >= paper - 31).length <= 1)
+      const status = reason || (position < 0 ? '遷移条件不成立' : '採用候補')
+      log?.push(`${side}帯${index + 1} 位置${position < 0 ? 'なし' : position} 明暗差${(paper - Math.max(...outside)).toFixed(1)} ${status}・上限${reason ? '未探索' : position < 0 || position === 55 ? '到達' : '未到達'}`)
+      return position
     })
     // A band that may already show paper prevents cropping along that edge.
-    if (transitions.some((position) => position < 0) || Math.max(...transitions) - Math.min(...transitions) > 7) return 0
-    return Math.max(0, Math.min(...transitions) - 4) / sample.height
+    const missing = transitions.some((position) => position < 0)
+    if (missing || Math.max(...transitions) - Math.min(...transitions) > 7) {
+      log?.push(`${side}端 不採用（${missing ? '5帯未成立' : '位置差7行超'}）`)
+      return 0
+    }
+    const inset = Math.max(0, Math.min(...transitions) - 4)
+    log?.push(`${side}端 採用・余白保護後${inset}行`)
+    return inset / sample.height
   }
   const reliableSides = edges?.consistent && Math.abs(edges.tilt) < 0.025
+  log?.push(!edges ? '左右端 不採用（3帯の左右候補不足）・全幅保持'
+    : `左右端 ${edges.left.toFixed(4)}〜${edges.right.toFixed(4)} 傾き${edges.tilt.toFixed(4)} 誤差${edges.lineError.toFixed(4)} ${reliableSides ? '採用' : !edges.consistent ? '不採用（左右のずれまたは直線誤差）・全幅保持' : '不採用（傾き）・全幅保持'}`)
   return {
     left: reliableSides ? Math.max(0, edges.left - 0.035) : 0,
     right: reliableSides ? Math.min(1, edges.right + 0.035) : 1,
@@ -601,7 +626,13 @@ function segmentBounds(viewWidth: number, size: SegmentSize, pose: Pose, area?: 
   return { left: Math.min(...x), right: Math.max(...x), top: Math.min(...y), bottom: Math.max(...y) }
 }
 
-type StitchPlan = { width: number; height: number; draw: (ctx: CanvasRenderingContext2D) => void }
+export type StitchPlan = {
+  outline?: () => { samples: import('./straighten').Outline[]; count: number }
+  diagnostics?: string[]
+  width: number
+  height: number
+  draw: (ctx: CanvasRenderingContext2D) => void
+}
 
 function stitchPlan(shots: Shot[], overlaps: (number | SeamAdjustment)[], width: number): StitchPlan {
   const sizes = shots.map((shot) => segmentSize(shot, width))
@@ -633,7 +664,54 @@ function stitchPlan(shots: Shot[], overlaps: (number | SeamAdjustment)[], width:
     return stitchPlan(shots, overlaps, width * 1398 / (right - left))
   }
   if (right <= left || bottom <= top) throw new Error('合成範囲を確認してください。')
-  return { width: right - left, height: bottom - top, draw(ctx) {
+  const diagnostics = shots.some(shot => shot.paperLog) ? shots.map((shot, i) => {
+    const area = areas[i] ?? { left: 0, right: 1, top: 0, bottom: 1 }
+    const b = bounds[i]
+    const source = cropSize(shot)
+    const range = (a: number, b: number) => `${a.toFixed(1)}〜${b.toFixed(1)}`
+    const full = area.left === 0 && area.right === 1
+    return `区間 ${i + 1} 合成前 枠幅${source.width.toFixed(1)} px・枠原点 x${range(area.left * source.width, area.right * source.width)} y${range(area.top * source.height, area.bottom * source.height)}`
+      + `・${full ? shot.rectified ? '投影枠の全幅' : '全幅保持' : '左右枠を適用'}・整列前幅${sizes[i].width.toFixed(1)} px`
+      + `／合成後 外接幅${(b.right - b.left).toFixed(1)} px x${range(b.left - left, b.right - left)} y${range(tops[i] + b.top - top, tops[i] + b.bottom - top)}・継ぎ目クリップ y${range((seams[i - 1] ?? top) - top, (seams[i] ?? bottom) - top)}`
+  }) : undefined
+  // Lazy metadata only. Project source paper edges through the same crop,
+  // rotation, scale, pivot and seam clips used by drawSegment.
+  function outline() {
+    const context = context2d(makeCanvas(384, 320), { willReadFrequently: true })
+    const samples = shots.flatMap((shot, i) => {
+      const { crop, image } = shot
+      const size = sizes[i], pose = poses[i]
+      const pivot = (pose.pivot ?? 0) * size.height
+      const matrix = new DOMMatrix()
+        .translate(width / 2 + pose.x * width - left, tops[i] + pivot - top)
+        .rotate(pose.rotation * 180 / Math.PI).scale(pose.scale)
+        .translate(0, size.height / 2 - pivot)
+        .scale(size.width / (image.width * crop.width), size.height / (image.height * crop.height))
+        .rotate(crop.rotation * 180 / Math.PI)
+        .translate(-image.width * (crop.left + crop.width / 2), -image.height * (crop.top + crop.height / 2))
+      // Accepted pre-stitch sides already include a safety margin. Reject
+      // bands that disagree with those bounds (or the rectified paper frame).
+      const area = shot.paperArea
+      const trusted = area && (shot.rectified || (area.left > 0 && area.right < 1))
+      const rows = Array.from({ length: 23 }, (_, j) => 0.06 + j * 0.04)
+      return scanPaperBands(image, context, rows, true).flatMap(band => {
+        if (!band || band.right - band.left < 0.24) return []
+        const project = (x: number) => matrix.transformPoint({ x: x * image.width, y: band.y * image.height })
+        const a = project(band.left), b = project(band.right)
+        if (trusted) {
+          const inCrop = (x: number) => 0.5 + ((x - crop.left - crop.width / 2) * image.width * Math.cos(crop.rotation)
+            - (band.y - crop.top - crop.height / 2) * image.height * Math.sin(crop.rotation)) / (image.width * crop.width)
+          if (Math.abs(inCrop(band.left) - area.left) > 0.09 ||
+              Math.abs(inCrop(band.right) - area.right) > 0.09) return []
+        }
+        if (Math.min(a.y, b.y) < (seams[i - 1] ?? top) - top ||
+            Math.max(a.y, b.y) >= (seams[i] ?? bottom) - top) return []
+        return [{ segment: i, left: a.x, right: b.x, y: (a.y + b.y) / 2 }]
+      })
+    })
+    return { samples, count: shots.length }
+  }
+  return { diagnostics, outline, width: right - left, height: bottom - top, draw(ctx) {
     for (const [index, shot] of shots.entries()) {
       const start = seams[index - 1] ?? top
       const end = seams[index] ?? bottom
@@ -656,7 +734,7 @@ function whiteCanvas(width: number, height: number) {
   return { canvas, ctx }
 }
 
-function* renderStitchPages(plan: StitchPlan, relative: ReceiptEdit | null) {
+export function* renderStitchPages(plan: StitchPlan, relative: ReceiptEdit | null) {
   const edit = relative ? scaleReceiptEdit(relative, plan.width, plan.height) : initialReceiptEdit(plan)
   const { rect } = edit
   const width = Math.max(1, Math.round(rect.right - rect.left))
@@ -678,12 +756,16 @@ export function createResult(shots: Shot[], overlaps: (number | SeamAdjustment)[
   const started = performance.now()
   const width = Math.min(1400, ...shots.map((shot) => Math.round(segmentSourceWidth(shot))))
   const plan = stitchPlan(shots, overlaps, width)
-  const scale = Math.min(1, maxResultHeight / plan.height, Math.sqrt(maxResultPixels / (plan.width * plan.height)))
+  return previewPlan(plan, started)
+}
+
+export function previewPlan(plan: StitchPlan, started = performance.now()) {
+  const scale = Math.min(1, maxResultHeight / Math.max(plan.width, plan.height), Math.sqrt(maxResultPixels / (plan.width * plan.height)))
   const { canvas, ctx } = whiteCanvas(Math.max(1, Math.floor(plan.width * scale)), Math.max(1, Math.floor(plan.height * scale)))
   ctx.scale(canvas.width / plan.width, canvas.height / plan.height)
   plan.draw(ctx)
   return {
-    canvas, milliseconds: performance.now() - started,
+    canvas, plan, milliseconds: performance.now() - started,
     outputSize: { width: plan.width, height: plan.height },
     renderPages: scale < 1 ? (edit: ReceiptEdit | null) => renderStitchPages(plan, edit) : undefined,
   }

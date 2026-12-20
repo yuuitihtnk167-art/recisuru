@@ -5,6 +5,8 @@ import packageInfo from './package.json' with { type: 'json' }
 import { launchColor, officialName, shortName } from './src/app/identity.ts'
 
 export default defineConfig({
+  // Resolve assets and the service worker under the Pages project directory.
+  base: './',
   define: {
     __APP_VERSION__: JSON.stringify(packageInfo.version),
   },

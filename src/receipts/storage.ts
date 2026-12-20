@@ -43,6 +43,8 @@ export type ReceiptDraft = {
 
 export type ImageRecipe = { kind: 'sample' } | {
   kind: 'capture'
+  guideWidth?: number
+  imported?: boolean
   finish: {
     rect: { top: number; bottom: number; left: number; right: number }
     x: number
@@ -60,6 +62,7 @@ type ImageVersion = {
   createdAt: string
   sourceAssetIds: string[]
   displayAssetIds: string[]
+  thumbnailAssetId?: string
   displayDimensions?: { width: number; height: number }[]
   recipeVersion: 1
   recipe: ImageRecipe
@@ -175,7 +178,7 @@ export async function saveReceipt(draft: ReceiptDraft) {
     const version: ImageVersion = {
       datasetId, receiptId, imageVersionId, createdAt, sourceAssetIds, displayAssetIds: draft.display.map((asset) => asset.assetId),
       displayDimensions: draft.display.map(({ width, height }) => ({ width, height })),
-      recipeVersion: 1, recipe: draft.recipe ?? { kind: 'sample' },
+      recipeVersion: 1, recipe: draft.recipe ?? { kind: 'sample' }, thumbnailAssetId: draft.thumbnail.assetId,
     }
     const receipt: Receipt = {
       ...fields, datasetId, receiptId, dateKey: fields.purchaseDate ?? '', categoryId: null, categoryKey: '',
@@ -189,6 +192,67 @@ export async function saveReceipt(draft: ReceiptDraft) {
     }
     tx.objectStore('imageVersions').add(version)
     store.add(receipt)
+    bump(tx, active)
+    return receipt
+  })
+}
+
+type Revision = Pick<ReceiptDraft, 'display' | 'thumbnail' | 'imageVersionId'> & { recipe: ImageRecipe }
+
+export function reviseImage(previous: Receipt, draft: Revision) {
+  const assets = [...draft.display, draft.thumbnail]
+  if (!draft.display.length || draft.thumbnail.role !== 'thumbnail' ||
+    draft.display.some(a => a.role !== 'corrected' && a.role !== 'composite') ||
+    assets.some(a => !a.blob.size || a.width < 1 || a.height < 1 || !a.blob.type.startsWith('image/'))) {
+    throw new Error('保存する画像を確認できません。')
+  }
+  return transact(['receipts', 'imageAssets', 'imageVersions'], 'readwrite', async (tx, active) => {
+    const { datasetId } = active
+    const { receiptId } = previous
+    const receipts = tx.objectStore('receipts'), images = tx.objectStore('imageAssets')
+    const versions = tx.objectStore('imageVersions')
+    const current = await request<Receipt | undefined>(receipts.get([datasetId, receiptId]))
+    if (!current || previous.datasetId !== datasetId || previous.revision !== current.revision
+      || previous.currentImageVersionId !== current.currentImageVersionId) {
+      throw new ReceiptConflict('別のタブで変更されました。最新の内容を確認してください。')
+    }
+    const history = await request<ImageVersion[]>(versions.index('byReceipt').getAll([datasetId, receiptId]))
+    const prior = history.find(v => v.imageVersionId === current.currentImageVersionId)
+    if (!prior) throw new Error('保存済みの画像版が見つかりません。')
+    const createdAt = new Date().toISOString()
+    for (const asset of assets) {
+      await request(images.add({ ...asset, datasetId, receiptId, createdAt,
+        mimeType: asset.blob.type, byteLength: asset.blob.size }))
+    }
+    const next: ImageVersion = {
+      datasetId, receiptId, createdAt, imageVersionId: draft.imageVersionId, recipeVersion: 1,
+      recipe: draft.recipe, sourceAssetIds: current.originalAssetIds, thumbnailAssetId: draft.thumbnail.assetId,
+      displayAssetIds: draft.display.map(a => a.assetId),
+      displayDimensions: draft.display.map(({ width, height }) => ({ width, height })),
+    }
+    await request(versions.add(next))
+    // Receipts saved before P11 kept the thumbnail on the receipt alone.
+    if (!prior.thumbnailAssetId && current.thumbnailAssetId) {
+      prior.thumbnailAssetId = current.thumbnailAssetId
+      versions.put(prior)
+    }
+    const obsolete = history.find(v => v.imageVersionId === current.previousImageVersionId && v !== prior)
+    if (obsolete) {
+      const retained = new Set([...history.filter(v => v !== obsolete), next].flatMap(v =>
+        [...v.sourceAssetIds, ...v.displayAssetIds, v.thumbnailAssetId]))
+      for (const id of [...obsolete.displayAssetIds, obsolete.thumbnailAssetId]) {
+        if (!id || retained.has(id)) continue
+        const asset = await request<Asset | undefined>(images.get([datasetId, id]))
+        if (asset?.receiptId === receiptId && asset.role !== 'original' && asset.role !== 'segment') {
+          images.delete([datasetId, id])
+        }
+      }
+      versions.delete([datasetId, obsolete.imageVersionId])
+    }
+    const receipt: Receipt = { ...current, previousImageVersionId: prior.imageVersionId,
+      currentImageVersionId: next.imageVersionId, thumbnailAssetId: draft.thumbnail.assetId,
+      updatedAt: createdAt, revision: current.revision + 1 }
+    receipts.put(receipt)
     bump(tx, active)
     return receipt
   })

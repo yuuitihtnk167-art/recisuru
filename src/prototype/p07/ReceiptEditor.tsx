@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { ImagePreview } from './ImagePreview'
+import { suggestFinishCrop } from './finishCrop'
 import { context2d, makeCanvas } from './images'
 import { applyReceiptEdit } from './receiptGeometry'
 import type { ReceiptEdit } from './receiptGeometry'
@@ -45,14 +46,24 @@ export function renderReceiptEdit(image: HTMLCanvasElement, edit: ReceiptEdit) {
   return canvas
 }
 
-export function ReceiptEditor({ image, initial, saved, onBack, onSeams }: {
+export function ReceiptEditor({ image, initial, saved, onBack, onSeams, autoCrop = true, diagnostics, straight, saveCurrent }: {
+  straight?: NonNullable<ReturnType<typeof import('./useStraightening').useStraightening>['control']>
+  saveCurrent?: (edit: ReceiptEdit | null) => void
+  diagnostics?: boolean
+  autoCrop?: boolean
   image: HTMLCanvasElement
   initial: ReceiptEdit
   saved: ReceiptEdit | null
   onBack: (edit: ReceiptEdit | null) => void
   onSeams?: (edit: ReceiptEdit | null) => void
 }) {
-  const [edit, setEdit] = useState(saved ?? initial)
+  const [{ suggestion, log }] = useState(() => {
+    const log = diagnostics ? [] as string[] : undefined
+    if (!autoCrop || saved) log?.push('既存の調整を優先・四辺の自動探索なし')
+    const suggestion = autoCrop && !saved ? suggestFinishCrop(image, initial, log) : initial
+    return { suggestion, log }
+  })
+  const [edit, setEdit] = useState(saved ?? suggestion)
   const latest = useRef(edit)
   const stage = useRef<HTMLDivElement>(null)
   const pointers = useRef(new Map<number, Point>())
@@ -133,6 +144,14 @@ export function ReceiptEditor({ image, initial, saved, onBack, onSeams }: {
   const kept = edit === initial ? null : edit
   return (
     <section aria-label="切り抜きの編集">
+      {straight?.toggle && saveCurrent && (
+        <button type="button" aria-pressed={diagnostics ? straight.enabled : undefined}
+          onClick={() => { saveCurrent(kept); straight.toggle?.() }}>
+          {diagnostics ? `直線化補正 ${straight.enabled ? 'ON' : 'OFF'}（試験）`
+            : straight.enabled ? '直線化補正を解除' : '直線化補正を再適用'}
+        </button>
+      )}
+      {diagnostics && straight?.metrics && <p role="status">{straight.metrics}</p>}
       <p id="p07-edit-help">辺を動かして範囲を合わせます。画像は1本指で移動、2本指で拡大・縮小と回転ができます。</p>
       {height > width * 2.5 && <p>画像の外側を上下にスワイプすると、上下の端を表示できます。</p>}
       <div className="p07-rect-scroll">
@@ -189,9 +208,13 @@ export function ReceiptEditor({ image, initial, saved, onBack, onSeams }: {
       {!hasImageInReceiptCrop(image, edit) && <p role="alert">切り抜き枠の中に画像を戻してください。</p>}
       <div className="p07-actions">
         {onSeams && <button type="button" onClick={() => onSeams(kept)}>継ぎ目調整に戻る</button>}
-        <button type="button" onClick={() => update(initial)}>元に戻す</button>
+        <button type="button" onClick={() => update(suggestion)}>元に戻す</button>
         <button type="button" className="p07-primary" onClick={() => onBack(kept)}>仕上がりを確認</button>
       </div>
+      {log && <details className="p07-settings">
+        <summary>自動切り抜きの診断</summary>
+        <ul>{log.map((line, i) => <li key={i}>{line}</li>)}</ul>
+      </details>}
     </section>
   )
 }

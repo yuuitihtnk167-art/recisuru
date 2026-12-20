@@ -127,6 +127,7 @@ function ReceiptDetail({ detail, onEdit }: { detail: Detail; onEdit: () => void 
     <ReceiptInfo receipt={receipt} category={detail.category} />
     <div className="receipt-actions">
       <button type="button" onClick={onEdit}>管理情報を編集</button>
+      <a className="receipt-entry-action" href={`?view=edit&receipt=${encodeURIComponent(receipt.receiptId)}`}>画像を編集</a>
       <button type="button" aria-pressed={!original} onClick={() => { setOriginal(false); setScale(1) }}>閲覧用画像</button>
       <button type="button" aria-pressed={original} onClick={() => { setOriginal(true); setScale(1) }}>原本</button>
     </div>
@@ -238,6 +239,7 @@ export function ReceiptLibrary() {
       <>
         <div className="receipt-actions receipt-list-controls">
           <a className="receipt-entry-action" href="?view=capture">レシートを撮影</a>
+          <a className="receipt-entry-action" href="?view=import">画像を取り込む</a>
           <button className="receipt-primary" type="button" onClick={() => { listScroll.current = window.scrollY; setCreating(true) }}>サンプルを登録</button>
           <label className="receipt-sort">並び順<select value={order} disabled={loadingNext}
             onChange={(event) => { listScroll.current = 0; setOrder(event.target.value as SortOrder) }}>

@@ -1,4 +1,4 @@
-export function installLongReceiptCamera() {
+export function installLongReceiptCamera(curved: boolean | 'right' | 'faint' = false) {
   const width = 1080, height = 1920, sectionStep = 1338
   const sheet = document.createElement('canvas')
   sheet.width = width
@@ -20,6 +20,22 @@ export function installLongReceiptCamera() {
     paper.fillRect(249, y, 39, 12)
   }
 
+  if (curved === 'faint') {
+    // Keep the printed overlap but remove both paper edges below it.
+    paper.fillStyle = '#fafafa'
+    paper.fillRect(0, height, 181, sheet.height - height)
+    paper.fillRect(899, height, 181, sheet.height - height)
+  }
+  if (curved === 'right') paper.fillRect(249, 2800, 39, 12)
+  if (curved) {
+    // Continuous lateral drift, no changes to line spacing or glyph widths.
+    const rows = paper.getImageData(0, 0, width, sheet.height)
+    for (let y = 0; y < sheet.height; y++) {
+      const dx = curved !== true ? Math.round(Math.min(32, Math.max(0, y - 2340) * 0.034))
+        : Math.round(10 * Math.cos((y - height / 2) * Math.PI * 2 / sectionStep))
+      paper.putImageData(rows, dx, 0, 0, y, width, 1)
+    }
+  }
   let opened = 0
   Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, value: async () => {
     const frame = document.createElement('canvas')
