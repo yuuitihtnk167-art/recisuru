@@ -21,7 +21,7 @@ export type Receipt = ReceiptFields & {
 }
 
 type Category = { name: string }
-type ActiveDataset = { key: 'activeDataset'; datasetId: string; revision: number }
+export type ActiveDataset = { key: 'activeDataset'; datasetId: string; revision: number }
 export type AssetDraft = {
   assetId: string
   role: 'original' | 'segment' | 'corrected' | 'composite' | 'thumbnail'
@@ -29,7 +29,7 @@ export type AssetDraft = {
   height: number
   blob: Blob
 }
-type Asset = AssetDraft & { datasetId: string; receiptId: string; mimeType: string; byteLength: number; createdAt: string }
+export type Asset = AssetDraft & { datasetId: string; receiptId: string; mimeType: string; byteLength: number; createdAt: string }
 
 export type ReceiptDraft = {
   receiptId: string
@@ -55,7 +55,7 @@ export type ImageRecipe = { kind: 'sample' } | {
   seams: { fraction: number; cut?: number; x: number; scale: number; rotation: number; pivot?: number }[]
 }
 
-type ImageVersion = {
+export type ImageVersion = {
   datasetId: string
   receiptId: string
   imageVersionId: string
@@ -82,9 +82,11 @@ function request<T>(value: IDBRequest<T>) {
   })
 }
 
+export const databaseName = import.meta.env.MODE === 'pixel' ? 'recisuru-p13-dummy' : 'recisuru'
+
 function openDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const opening = indexedDB.open('recisuru', 1)
+    const opening = indexedDB.open(databaseName, 1)
     let blocked = false
     opening.onupgradeneeded = () => {
       const db = opening.result

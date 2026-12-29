@@ -1,0 +1,44 @@
+.backup {
+  min-height: 100svh;
+  padding: max(1rem, env(safe-area-inset-top)) 1rem max(2rem, env(safe-area-inset-bottom));
+  background: var(--color-page);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.backup > div { max-width: 34rem; margin: auto; }
+.backup h1 { font-size: 1.45rem; }
+.backup h2, .backup strong { font-size: 1.15rem; margin: 0; }
+.backup a { display: inline-flex; align-items: center; min-height: 44px; color: var(--color-action); }
+.backup section {
+  padding: 1rem;
+  margin: 1rem 0;
+  background: var(--color-surface);
+  border-radius: 1rem;
+  border: 1px solid var(--color-border);
+}
+.backup p { margin: .6rem 0 0; }
+.backup button, .backup input, .backup progress {
+  display: block;
+  width: 100%;
+  margin-block: .65rem;
+  font: inherit;
+  min-height: 44px;
+}
+.backup button, .backup input::file-selector-button {
+  border: 1px solid var(--color-action);
+  border-radius: .65rem;
+  color: var(--color-action);
+  background: var(--color-surface);
+  min-height: 44px;
+  font: inherit;
+  padding: .55rem;
+  cursor: pointer;
+}
+.backup section button:first-of-type, .backup input::file-selector-button {
+  background: var(--color-action);
+  color: var(--color-on-action);
+}
+.backup button:disabled { opacity: .55; }
+.backup label { display: block; margin-top: 1rem; }
+.backup [role=alert] { color: var(--color-error); }
+.backup .verified { color: var(--color-success); border-color: currentColor; }

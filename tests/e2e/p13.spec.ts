@@ -1,0 +1,93 @@
+import { expect, test } from '@playwright/test'
+import { BlobReader, ZipReader, TextWriter, Uint8ArrayWriter } from '@zip.js/zip.js'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { register, snapshot } from './p08Fixture'
+
+test('空の環境でバックアップを開いてもDBを新規作成しない', async ({ page }) => {
+  await page.goto('/?view=backup')
+  await expect(page.getByText(/レシートがありません/)).toBeVisible()
+  expect(await page.evaluate(() => indexedDB.databases())).toEqual([])
+})
+
+test('オフライン全件ZIP、再読込、破損、他タブ更新を区別し元データを維持', async ({ page, context }) => {
+  await page.goto('/?view=receipts')
+  await register(page, 'ダミー長尺', 'long', '2026-12-25', '1200')
+  await page.getByRole('button', { name: '一覧に戻る' }).click()
+  await register(page, 'ダミー短尺')
+  await page.getByText('画像を編集').click()
+  await page.getByRole('button', { name: '右に90度回転' }).click()
+  await expect(page.getByRole('img', { name: '編集後のプレビュー' }).locator('canvas')).toHaveAttribute('height', '480')
+  await page.getByRole('button', { name: 'レシートを保存' }).click()
+  await expect(page.getByRole('link', { name: '画像を編集' })).toBeVisible()
+  const before = await snapshot(page)
+  expect(before.versions).toHaveLength(3)
+  await page.evaluate(async () => { await navigator.serviceWorker.ready })
+  await page.goto('/')
+  await context.setOffline(true)
+  await page.getByText('全件バックアップ').click()
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.addStyleTag({ content: 'html { font-size: 200% }' })
+  const download = page.waitForEvent('download')
+  await page.getByText('ZIPをダウンロード').click()
+  const file = await download
+  const bytes = await readFile(await file.path())
+  await expect(page.getByText(/保存完了・内容とも未確認/)).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  const reader = new ZipReader(new BlobReader(new Blob([new Uint8Array(bytes)])), { useWebWorkers: false })
+  const entries = await reader.getEntries()
+  expect(entries.every(e => e.compressionMethod === 0 && !e.encrypted)).toBe(true)
+  const first = entries[0]
+  if (first.directory) throw Error()
+  const data = JSON.parse(await first.getData(new TextWriter()))
+  expect(data.receipts).toHaveLength(2)
+  expect(data.imageVersions).toHaveLength(3)
+  expect(data.imageVersions).toEqual(expect.arrayContaining(before.versions.map(v => {
+    const { thumbnailAssetId, ...stored } = v as { thumbnailAssetId: string }
+    return stored
+  })))
+  expect(data.receipts.map((r: {merchant:string}) => r.merchant).sort()).toEqual(['ダミー短尺', 'ダミー長尺'])
+  for (const a of before.assets.filter(a => (a as {role?: string}).role !== 'thumbnail')) {
+    const entry = entries.find(e => e.filename.startsWith('images/' + a.assetId + '.'))
+    if (!entry || entry.directory) throw Error('missing asset')
+    expect(createHash('sha256').update(await entry.getData(new Uint8ArrayWriter())).digest('hex')).toBe(a.sha)
+  }
+  await reader.close()
+  await page.reload()
+  const select = (buffer: Buffer) => page.locator('input[type=file]').setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/zip', buffer })
+  const corrupt = Buffer.from(bytes)
+  corrupt[150] ^= 1
+  await select(corrupt)
+  await expect(page.getByRole('alert')).toContainText('一致しません')
+  await select(bytes.subarray(0, -10))
+  await expect(page.getByRole('alert')).toContainText('一致しません')
+  await select(bytes)
+  await expect(page.getByText('全2件の内容を照合済み')).toBeVisible()
+  expect(await snapshot(page)).toEqual(before)
+  const other = await context.newPage()
+  await other.goto('/?view=receipts')
+  await register(other, '追加分')
+  await select(bytes)
+  await expect(page.getByRole('alert')).toContainText('変わりました')
+  await expect(page.getByText('全2件の内容を照合済み')).toHaveCount(0)
+})
+
+test('フォルダー保存後に実ファイルを開き直し、保存拒否時は代替可能', async ({ page }) => {
+  await page.addInitScript(() => {
+    let first = true
+    Object.assign(window, { showDirectoryPicker: async () => {
+      if (first) { first = false; throw new DOMException('cancel', 'AbortError') }
+      return navigator.storage.getDirectory()
+    } })
+  })
+  await page.goto('/?view=receipts')
+  await register(page, '保存確認')
+  const before = await snapshot(page)
+  await page.goto('/?view=backup')
+  await page.getByText('フォルダーに保存して照合').click()
+  await expect(page.getByRole('alert')).toContainText('中止')
+  await expect(page.getByText('ZIPをダウンロード')).toBeEnabled()
+  await page.getByText('フォルダーに保存して照合').click()
+  await expect(page.getByText('全1件の内容を照合済み')).toBeVisible()
+  expect(await snapshot(page)).toEqual(before)
+})
