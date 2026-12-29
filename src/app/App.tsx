@@ -9,12 +9,14 @@ import { lazy, Suspense } from 'react'
 import '../backup/backup.css'
 
 const Backup = lazy(() => import('../backup/Backup'))
+const Preview = lazy(() => import('../backup/Preview'))
 const PixelLab = import.meta.env.MODE === 'pixel' ? lazy(() => import('../backup/PixelLab')) : null
 
 export function App() {
   const params = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search)
   const prototype = params.get('p07')
   if (params.get('view') === 'backup') return <Suspense fallback="読み込み中…"><Backup /></Suspense>
+  if (params.get('view') === 'preview') return <Suspense fallback="読み込み中…"><Preview /></Suspense>
   if (PixelLab && !params.has('view')) return <Suspense fallback="準備中…"><PixelLab /></Suspense>
   if (prototype === 'capture') return <Prototype />
   if (prototype === 'sample') return <Sample wide={params.has('wide')} short={params.has('short')} />

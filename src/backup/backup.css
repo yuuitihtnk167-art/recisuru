@@ -42,3 +42,31 @@
 .backup label { display: block; margin-top: 1rem; }
 .backup [role=alert] { color: var(--color-error); }
 .backup .verified { color: var(--color-success); border-color: currentColor; }
+.preview input[hidden] { display: none; }
+.inspection { font-variant-numeric: tabular-nums; }
+.inspection [role=status] { font-weight: 700; }
+.inspection progress { height: .65rem; min-height: 0; accent-color: var(--color-action); }
+.preview summary { min-height: 44px; padding-block: .75rem; cursor: pointer; }
+.preview section .preview-row button {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-color: var(--color-border);
+  text-align: left;
+  padding: .85rem;
+}
+.preview-row button span { display: block; margin-top: .3rem; }
+.preview-row b::after { content: ' ＋'; color: var(--color-action); }
+.preview-row [aria-expanded=true] b::after { content: ' −'; }
+.preview-detail p { white-space: pre-wrap; }
+.preview-detail select {
+  width: 100%;
+  min-height: 44px;
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: .65rem;
+}
+.preview-detail img { width: 100%; display: block; margin-block: 1rem; }
+.preview nav { display: flex; align-items: center; gap: .6rem; }
+.preview nav span { flex-shrink: 0; }

@@ -22,7 +22,7 @@ if (!container) {
 
 createRoot(container).render(
   <StrictMode>
-    {import.meta.env.MODE === 'pixel' && <div style={{ textAlign: 'center', padding: '.45rem', background: '#854d0e', color: 'white' }}>P13-2 テスト専用・見本データのみ</div>}
+    {import.meta.env.MODE === 'pixel' && <div style={{ textAlign: 'center', padding: '.45rem', background: '#854d0e', color: 'white' }}>P13 テスト専用・見本データのみ</div>}
     <App />
   </StrictMode>,
 )

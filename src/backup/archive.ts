@@ -3,20 +3,23 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { extensions, type Part, type Snapshot } from './snapshot'
 
-type ListedFile = { path: string; size: number; sha256: string; assetId?: string }
+export type ListedFile = { path: string; size: number; sha256: string; assetId?: string }
 export type Proof = { name: string; size: number; hash: string; manifestHash: string; count: number; images: number }
 export type Job = { signal: AbortSignal; progress: (done: number, total: number) => void }
 export type SetInfo = { setId: string; createdAt: string; source: string; totalParts: number; totalCount: number }
 const options = { useWebWorkers: false, useCompressionStream: false }
 
-async function digest(blob: Blob, signal: AbortSignal, progress?: Job['progress']) {
+export async function digest(blob: Blob, signal: AbortSignal, progress?: Job['progress'], chunk = 1024 * 1024) {
+  if (!Number.isSafeInteger(chunk) || chunk <= 0) throw new RangeError('Invalid chunk size')
   const state = sha256.create()
-  const chunk = 1024 * 1024
   for (let i = 0; i < blob.size; i += chunk) {
     signal.throwIfAborted()
-    state.update(new Uint8Array(await blob.slice(i, i + chunk).arrayBuffer()))
+    const bytes = await blob.slice(i, i + chunk).arrayBuffer()
+    signal.throwIfAborted()
+    state.update(new Uint8Array(bytes))
     progress?.(Math.min(blob.size, i + chunk), blob.size)
   }
+  signal.throwIfAborted()
   return bytesToHex(state.digest())
 }
 

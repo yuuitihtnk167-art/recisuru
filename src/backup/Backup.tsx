@@ -84,10 +84,12 @@ export default function Backup() {
     finally { busy.current = null; setStatus('') }
   }
 
-  if (!plan || !session) return <main className="backup"><a href="./">ホームに戻る</a>
+  const preview = <a href="?view=preview">バックアップZIPの内容を確認 ›</a>
+  if (!plan || !session) return <main className="backup"><div><a href="./">ホームに戻る</a>
     <h1>全件バックアップ</h1>
+    {preview}
     {error ? <p role="alert">{error}</p> : <p>{plan === null ? 'この環境にレシートがありません。接続先を確認してください。' : '保存内容を確認中…'}</p>}
-  </main>
+  </div></main>
 
   const { data, parts } = plan
   const { info } = session
@@ -151,6 +153,7 @@ export default function Backup() {
   return <main className="backup"><div>
     <a href="./">‹ ホーム</a>
     <h1>全件バックアップ</h1>
+    {!status && preview}
     <section><strong>{data.receipts.length}件</strong>　画像 {mb(parts.reduce((n, p) => n + p.bytes, 0))}
       <p>{location.origin}</p>
       <p>原本・補正画像・編集情報・購入情報を含む無圧縮ZIPです。暗号化されません。保管先にご注意ください。</p>
