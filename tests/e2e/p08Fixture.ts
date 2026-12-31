@@ -2,6 +2,7 @@ import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
 export async function register(page: Page, name: string, length: 'short' | 'long' = 'short', date = '', yen = '') {
+  await page.getByText('試験用ツール').click()
   await page.getByRole('button', { name: 'サンプルを登録', exact: true }).click()
   await page.getByLabel('レシートの長さ').selectOption(length)
   await page.getByLabel('店舗名', { exact: true }).fill(name)

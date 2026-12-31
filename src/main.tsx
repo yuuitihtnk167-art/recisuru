@@ -1,5 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { startNavigation } from './app/navigation'
 import { App } from './app/App'
 import './shared/ui/theme.css'
 
@@ -20,6 +21,7 @@ if (!container) {
   throw new Error('アプリの表示先が見つかりません')
 }
 
+startNavigation()
 createRoot(container).render(
   <StrictMode>
     {import.meta.env.MODE === 'pixel' && <div style={{ textAlign: 'center', padding: '.45rem', background: '#854d0e', color: 'white' }}>P13 テスト専用・見本データのみ</div>}

@@ -66,11 +66,16 @@ for (const format of ['jpeg', 'png', 'webp']) {
     const preview = page.getByRole('img', { name: '編集後のプレビュー' }).locator('canvas')
     await expect(preview).toHaveAttribute('width', '470')
     await page.getByText('保存せず戻る').click()
+    await page.getByRole('button', { name: '破棄して戻る' }).click()
     await expect(page.getByText('レシートはまだありません。')).toBeVisible()
     await page.getByText('画像を取り込む').click()
     await picker.setInputFiles(file)
     await page.getByText('右に90度回転').click()
     await page.getByText('レシートを保存').click()
+    await expect(page).toHaveURL(/\?view=receipts$/)
+    const first = page.locator('.receipt-card').first()
+    await expect(first).toContainText('保存しました')
+    await first.click()
     await expect(page.getByRole('link', { name: '画像を編集' })).toBeVisible()
     await page.reload()
     const saved = await snapshot(page)
@@ -97,12 +102,14 @@ test('再編集の取消、90度回転、原本への復帰、現在版と直前
   await edit.click()
   await rotate.click()
   await page.getByText('保存せず戻る').click()
+  await page.getByRole('button', { name: '破棄して戻る' }).click()
   await expect(edit).toBeVisible()
   expect(await snapshot(page)).toEqual(first)
   await edit.click()
   await rotate.click()
   await expect(preview).toHaveAttribute('height', '480')
   await save.click()
+  await page.locator('.receipt-card').filter({ hasText: '保存しました' }).click()
   await expect(edit).toBeVisible()
   const second = await snapshot(page)
   expect(second.versions).toHaveLength(2)
@@ -115,6 +122,7 @@ test('再編集の取消、90度回転、原本への復帰、現在版と直前
   await page.getByText('仕上がりを確認').click()
   await expect(preview).toHaveAttribute('width', '496')
   await save.click()
+  await page.locator('.receipt-card').filter({ hasText: '保存しました' }).click()
   await expect(edit).toBeVisible()
   await page.reload()
   await expect(page.getByRole('heading', { name: '画像版テスト' })).toBeVisible()
@@ -152,6 +160,7 @@ test('画像更新中の中断と別タブ競合は確定済みの画像と原�
   await expect(page.getByRole('alert')).toContainText('保存できませんでした')
   expect(await snapshot(page)).toEqual(prior)
   await page.getByText('レシートを保存').click()
+  await page.locator('.receipt-card').filter({ hasText: '保存しました' }).click()
   await expect(page.getByRole('link', { name: '画像を編集' })).toBeVisible()
   const saved = await snapshot(page)
   expect(saved.versions).toHaveLength(2)
@@ -172,6 +181,7 @@ test('長尺の原本3枚と保存した継ぎ目を再利用する', async ({ p
   const size = await page.getByRole('img', { name: '合成結果', exact: true }).locator('canvas')
     .evaluate((c: HTMLCanvasElement) => [c.width,c.height])
   await page.getByText('レシートを保存').click()
+  await page.locator('.receipt-card').first().click()
   await page.getByText('画像を編集').click()
   const before = await snapshot(page)
   await page.getByText('原本から調整').click()
@@ -180,9 +190,174 @@ test('長尺の原本3枚と保存した継ぎ目を再利用する', async ({ p
   await expect(canvas).toHaveAttribute('width', String(size[0]))
   await expect(canvas).toHaveAttribute('height', String(size[1]))
   await page.getByText('レシートを保存').click()
+  await page.locator('.receipt-card').filter({ hasText: '保存しました' }).click()
   await expect(page.getByRole('link', { name: '画像を編集' })).toBeVisible()
   const after = await snapshot(page)
   const originals = (before.receipts[0] as Receipt).originalAssetIds
   expect(originals).toHaveLength(3)
   for (const id of originals) expect(after.assets.find(a => a.assetId === id)).toEqual(before.assets.find(a => a.assetId === id))
+})
+
+async function importSample(page: import('@playwright/test').Page) {
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 300
+    canvas.height = 500
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = 'white'
+    ctx.fillRect(0, 0, 300, 500)
+    ctx.fillStyle = 'black'
+    ctx.fillText('SAMPLE SHOP', 50, 60)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'sample.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64'),
+  })
+  await page.getByText('取り込む画像を確認').waitFor()
+}
+
+test('画像取り込みで中断後も回転を保持し、連打と再試行で同じIDを1件だけ保存する', async ({ page }) => {
+  await page.goto('/?view=receipts')
+  await register(page, '購入日あり', 'short', '2026-12-01')
+  await page.getByRole('button', { name: '一覧に戻る', exact: true }).click()
+  const before = await snapshot(page)
+  await page.getByText('画像を取り込む').click()
+  await importSample(page)
+  await page.getByText('右に90度回転').click()
+  await page.evaluate(() => {
+    const add = IDBObjectStore.prototype.add
+    IDBObjectStore.prototype.add = function (...args) {
+      const result = add.apply(this, args)
+      if (this.name === 'receipts') {
+        IDBObjectStore.prototype.add = add
+        sessionStorage.setItem('attempt', JSON.stringify(args[0]))
+        result.onsuccess = () => this.transaction.abort()
+      }
+      return result
+    }
+  })
+  const save = page.getByText('レシートを保存', { exact: true })
+  await save.click()
+  await expect(page.getByRole('alert')).toContainText('保存できませんでした')
+  await expect(page).toHaveURL(/view=import/)
+  await expect(page.locator('canvas').first()).toHaveAttribute('width', '500')
+  expect(await snapshot(page)).toEqual(before)
+  const attempt: Receipt = await page.evaluate(() => JSON.parse(sessionStorage.getItem('attempt')!))
+  await save.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
+  const first = page.locator('.receipt-card').first()
+  await expect(first).toContainText('保存しました')
+  await expect(first).toContainText('購入日未入力')
+  const after = await snapshot(page)
+  expect(after.receipts).toHaveLength(2)
+  expect(after.versions).toHaveLength(2)
+  expect(after.receipts).toContainEqual(expect.objectContaining({
+    receiptId: attempt.receiptId, currentImageVersionId: attempt.currentImageVersionId,
+    originalAssetIds: attempt.originalAssetIds, thumbnailAssetId: attempt.thumbnailAssetId,
+  }))
+  await expect(page.getByText('保存しました')).toHaveCount(0, { timeout: 6000 })
+  await page.goBack()
+  await expect(page).toHaveURL('/')
+})
+
+test('取り込み確定後の一覧エラーでは保存を繰り返さず、再読み込みで先頭に表示する', async ({ page }) => {
+  await page.goto('/?view=import')
+  await importSample(page)
+  await page.evaluate(() => {
+    const getAll = IDBIndex.prototype.getAll
+    IDBIndex.prototype.getAll = function () {
+      IDBIndex.prototype.getAll = getAll
+      throw new Error('一覧取得の中断')
+    }
+  })
+  await page.getByText('レシートを保存').click()
+  await expect(page.getByRole('alert')).toContainText('保存は完了しました')
+  const saved = await snapshot(page)
+  expect(saved.receipts).toHaveLength(1)
+  await page.getByText('再読み込み', { exact: true }).click()
+  await expect(page.locator('.receipt-card').first()).toContainText('保存しました')
+  expect(await snapshot(page)).toEqual(saved)
+})
+
+test('取り込み失敗後に調整を変更したら新しい仕上がりを保存する', async ({ page }) => {
+  await page.goto('/?view=import')
+  await importSample(page)
+  await page.evaluate(() => {
+    const add = IDBObjectStore.prototype.add
+    IDBObjectStore.prototype.add = function (...args) {
+      if (this.name === 'imageVersions') {
+        IDBObjectStore.prototype.add = add
+        throw new DOMException('容量不足', 'QuotaExceededError')
+      }
+      return add.apply(this, args)
+    }
+  })
+  await page.getByText('レシートを保存').click()
+  await expect(page.getByRole('alert')).toContainText('保存できませんでした')
+  await page.getByText('右に90度回転').click()
+  await page.getByText('レシートを保存').click()
+  await page.locator('.receipt-card').first().click()
+  const saved = await snapshot(page)
+  expect(saved.receipts).toHaveLength(1)
+  expect(saved.assets).toContainEqual(expect.objectContaining({ role: 'corrected', width: 500, height: 300 }))
+  expect(saved.assets).toContainEqual(expect.objectContaining({ role: 'original', width: 300, height: 500 }))
+})
+
+test('取り込み画像の再編集で一覧の条件を保持し、読込失敗後も同じ1件と原本を保つ', async ({ page }) => {
+  await page.goto('/?view=import')
+  await importSample(page)
+  await page.getByText('レシートを保存').click()
+  await page.locator('.receipt-card').first().waitFor()
+  const before = await snapshot(page)
+  const original = before.receipts[0] as Receipt
+  const list = '/?view=receipts&q=sample&category=food'
+  await page.goto(list)
+  await page.getByLabel('並び順').selectOption('saved')
+  await page.locator('.receipt-card').first().click()
+  await page.getByText('画像を編集').click()
+  await page.getByText('右に90度回転').click()
+  await page.evaluate(() => {
+    const getAll = IDBIndex.prototype.getAll
+    IDBIndex.prototype.getAll = function (...args) {
+      if (this.name === 'byDate') {
+        IDBIndex.prototype.getAll = getAll
+        throw new Error('一覧取得の中断')
+      }
+      return getAll.apply(this, args)
+    }
+  })
+  await page.getByText('レシートを保存').evaluate((b: HTMLButtonElement) => { b.click(); b.click() })
+  await expect(page.getByRole('alert')).toContainText('保存は完了しました')
+  await expect(page).toHaveURL(list)
+  const after = await snapshot(page)
+  expect(after.receipts).toHaveLength(1)
+  expect(after.receipts[0]).toMatchObject({ receiptId: original.receiptId, revision: original.revision + 1,
+    previousImageVersionId: original.currentImageVersionId, originalAssetIds: original.originalAssetIds })
+  expect(after.versions).toHaveLength(2)
+  expect(after.assets).toEqual(expect.arrayContaining(before.assets))
+  await page.getByText('再読み込み', { exact: true }).click()
+  await expect(page.getByLabel('並び順')).toHaveValue('saved')
+  await expect(page.getByText('保存しました')).toBeInViewport()
+  await expect(page.getByText('保存しました')).toHaveCount(0, { timeout: 6000 })
+  expect(await snapshot(page)).toEqual(after)
+  await page.goBack()
+  await expect(page).toHaveURL('/')
+})
+
+test('画像編集中に別タブでゴミ箱へ移動された場合は上書きしない', async ({ page, context }) => {
+  await page.goto('/?view=receipts')
+  await register(page, '編集競合')
+  const detail = page.url()
+  await page.getByText('画像を編集').click()
+  await page.getByText('右に90度回転').click()
+  const other = await context.newPage()
+  await other.goto(detail)
+  await other.getByRole('button', { name: 'レシートを削除' }).click()
+  await other.getByRole('button', { name: 'ゴミ箱に移動', exact: true }).click()
+  await expect(other.getByText('ゴミ箱に移動しました。')).toBeVisible()
+  await page.bringToFront()
+  const trashed = await snapshot(page)
+  await page.getByText('レシートを保存').click()
+  await expect(page.getByRole('alert')).toContainText('別のタブ')
+  await expect(page).toHaveURL(/view=edit/)
+  expect(await snapshot(page)).toEqual(trashed)
 })

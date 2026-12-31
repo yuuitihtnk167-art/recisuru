@@ -4,7 +4,7 @@ test('マニフェストを配信し本番ビルドをオフラインで再起�
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
 
-  const heading = page.getByRole('heading', { name: 'レシートカンリスルンジャー' })
+  const heading = page.getByRole('link', { name: 'レシートを撮影' })
   await page.goto('/')
   await expect(heading).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('lang', 'ja')
@@ -36,6 +36,8 @@ test('マニフェストを配信し本番ビルドをオフラインで再起�
 
   await page.reload()
   await expect(heading).toBeVisible()
+  await page.getByText('設定').click()
+  await expect(page.getByText('レシートカンリスルンジャー')).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -44,7 +46,7 @@ test('幅320pxで文字を拡大しても起動画面が横にはみ出さない
   await page.goto('/')
   await page.addStyleTag({ content: 'html { font-size: 200%; }' })
 
-  await expect(page.getByRole('heading', { name: 'レシートカンリスルンジャー' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'レシートを撮影' })).toBeVisible()
   const width = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(width).toBeLessThanOrEqual(320)
 })

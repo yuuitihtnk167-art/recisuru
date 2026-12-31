@@ -85,6 +85,7 @@ for (const count of [1, 2, 3, 4, 5, 6]) {
     const preview = page.getByRole('img', { name: count === 1 ? 'レシートの仕上がり' : '合成結果', exact: true })
     const size = await preview.locator('canvas').evaluate((c: HTMLCanvasElement) => [c.width, c.height])
     await button('レシートを保存').click()
+    await page.locator('.receipt-card').first().click()
     await page.getByText('画像を編集').waitFor()
     const saved = await snapshot(page)
     expect((saved.receipts[0] as Receipt).originalAssetIds).toHaveLength(count)
@@ -126,6 +127,7 @@ test('解除した仕上がりを保存し、開き直しても再補正しな�
   const original = await preview.evaluate((c: HTMLCanvasElement) => c.toDataURL())
   expect(Number(await preview.getAttribute('width'))).toBeLessThan(auto)
   await button('レシートを保存').click()
+  await page.locator('.receipt-card').first().click()
   await page.getByText('画像を編集').waitFor()
   const saved = await snapshot(page)
   await page.getByText('画像を編集').click()
@@ -165,6 +167,7 @@ for (const count of [2, 6]) {
     expect(await pixels()).toEqual(after)
     await button('仕上がりを確認').click()
     await button('レシートを保存').click()
+    await page.locator('.receipt-card').first().click()
     await page.getByText('画像を編集').waitFor()
     const marks = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>(resolve => {
@@ -221,6 +224,7 @@ for (const count of [2, 6]) {
     await button('直線化補正を再適用').click()
     await button('仕上がりを確認').click()
     await button('レシートを保存').click()
+    await page.locator('.receipt-card').filter({ hasText: '保存しました' }).click()
     await expect(page.getByText('画像を編集')).toBeVisible()
     const revised = await snapshot(page)
     for (const id of receipt.originalAssetIds) {

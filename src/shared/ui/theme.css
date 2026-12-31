@@ -21,7 +21,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-mode="light"]) {
     color-scheme: dark;
     --color-page: #101820;
     --color-surface: #1b2533;
@@ -35,6 +35,20 @@
     --color-success: #86e6a8;
   }
 }
+
+:root[data-mode="dark"] {
+    color-scheme: dark;
+    --color-page: #101820;
+    --color-surface: #1b2533;
+    --color-text: #f1f5f9;
+    --color-muted: #b8c5d4;
+    --color-border: #8191a6;
+    --color-action: #8bc1ff;
+    --color-on-action: #0b213b;
+    --color-error: #ffadb3;
+    --color-warning: #ffd27a;
+    --color-success: #86e6a8;
+  }
 
 * {
   box-sizing: border-box;

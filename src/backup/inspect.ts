@@ -88,6 +88,8 @@ function validateMetadata(m: Manifest, d: Metadata) {
     requireValid(row.datasetId === d.active.datasetId && id(row.receiptId) && timestamp(row.createdAt))
   }
   d.receipts.forEach((r, i) => {
+    requireValid(!('trashedAt' in r) && !('trashRevision' in r) &&
+      (r.restoreKeys === undefined || (Array.isArray(r.restoreKeys) && r.restoreKeys.every(k => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k)))))
     requireValid(r.receiptId === m.receiptIds[i] && ids(r.originalAssetIds) && id(r.currentImageVersionId) &&
       (r.previousImageVersionId === null || id(r.previousImageVersionId)) && timestamp(r.updatedAt) && positive(r.revision) &&
       optionalText(r.merchant) && optionalText(r.memo) && (r.totalYen === null || Number.isSafeInteger(r.totalYen)) &&
@@ -187,6 +189,9 @@ export async function inspectPart(file: File, signal: AbortSignal, report: (p: I
     requireValid(last?.filename === 'manifest.json' && entries[0]?.filename === 'data.json', 'レシスルのファイル一覧または管理情報がありません。')
     const m: Manifest = await readJson(last, signal)
     requireValid(m.format === 'recisuru-backup' && m.formatVersion === 1, 'このバックアップ形式には対応していません。')
+    requireValid((m.updated === undefined || typeof m.updated === 'boolean') &&
+      (m.generation === undefined || (Number.isSafeInteger(m.generation) && m.generation >= 0 &&
+        (m.generation > 0) === !!m.updated)))
     requireValid(['public', 'dev', 'test'].includes(m.source) && timestamp(m.createdAt) && id(m.setId) &&
       positive(m.part) && positive(m.totalParts) && m.part <= m.totalParts && m.totalParts <= 1000 &&
       positive(m.totalCount) && positive(m.receiptCount) && m.receiptCount <= m.totalCount &&
@@ -232,7 +237,7 @@ export function groupParts(parts: CheckedPart[]) {
     let count = 0, images = 0, bytes = 0
     for (const p of list) {
       const n = p.manifest
-      requireValid(n.source === m.source && n.createdAt === m.createdAt && n.totalParts === m.totalParts &&
+      requireValid(n.generation === m.generation && n.updated === m.updated && n.source === m.source && n.createdAt === m.createdAt && n.totalParts === m.totalParts &&
         n.totalCount === m.totalCount && p.data.active.datasetId === data.active.datasetId &&
         p.data.active.revision === data.active.revision && JSON.stringify(p.data.categories) === JSON.stringify(data.categories),
       '分冊の作成情報やカテゴリーが一致しません。')

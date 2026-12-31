@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { back, savedReceiptEdit, useProtection, useRoute } from '../app/navigation'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ReceiptEditor, hasImageInReceiptCrop, initialReceiptEdit, renderReceiptEdit, scaleReceiptEdit } from '../prototype/p07/ReceiptEditor'
 import type { ReceiptEdit } from '../prototype/p07/ReceiptEditor'
 import { useStraightening } from '../prototype/p07/useStraightening'
@@ -6,17 +7,20 @@ import { ImagePreview } from '../prototype/p07/ImagePreview'
 import { loadSource, rotateSource } from './editSource'
 import type { Detail, Source } from './editSource'
 import { encodeReceiptImage, receiptThumbnail } from './receiptImages'
-import { getReceipt, ReceiptConflict, reviseImage } from './storage'
+import { getReceipt, ReceiptConflict, reviseImage, updateReceipt } from './storage'
 import type { AssetDraft } from './storage'
 
 export type PreparedEdit = {
+  imageVersionId: string
   display: AssetDraft[]
   thumbnail: AssetDraft
   finish: ReceiptEdit | null
 }
 
-export function ImageAdjustment({ source, save, cancel, original, title, choose, rect, long, checkVersion }: {
+export function ImageAdjustment({ source, save, saveInfo, onSaved, cancel, original, title, choose, rect, long, checkVersion }: {
   source: Source; save: (input: PreparedEdit) => Promise<string>; cancel: string
+  saveInfo?: () => Promise<string>
+  onSaved: (id: string) => void
   original?: () => Promise<Source>; title: string; choose?: () => void
   rect?: ReceiptEdit['rect']; long?: boolean
   checkVersion?: () => Promise<void>
@@ -36,6 +40,10 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
   const { canvas } = rotated
   const initial = useMemo(() => initialReceiptEdit(canvas), [canvas])
   const preview = useMemo(() => edit ? renderReceiptEdit(canvas, edit) : canvas, [canvas, edit])
+  const imageChanged = Boolean(choose || turns || base !== source || edit)
+  useProtection(imageChanged || editing, busy)
+  // Going back to the form retains its input. Going home discards it.
+  useProtection(Boolean(saveInfo), false, true)
   const valid = !edit || hasImageInReceiptCrop(canvas, edit)
 
   async function reset() {
@@ -50,32 +58,48 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
     finally { setBusy(false) }
   }
 
+  const saving = useRef(false)
+  // A new preview means the user adjusted the image. Never reuse the previous rendering for it.
+  const prepared = useRef(new WeakMap<HTMLCanvasElement, PreparedEdit>())
+
+  async function prepare(): Promise<PreparedEdit> {
+    const cached = prepared.current.get(preview)
+    if (cached) return cached
+    const finish = edit && scaleReceiptEdit(edit, 1 / canvas.width, 1 / canvas.height)
+    const display: AssetDraft[] = []
+    if (rotated.renderPages) {
+      for (const page of rotated.renderPages(finish)) {
+        try { display.push(await encodeReceiptImage(page, 'composite')) }
+        finally { page.width = page.height = 1 }
+      }
+    } else display.push(await encodeReceiptImage(preview, long ? 'composite' : 'corrected'))
+    const draft = { display, thumbnail: await receiptThumbnail(preview), finish, imageVersionId: crypto.randomUUID() }
+    if (choose) prepared.current.set(preview, draft)
+    return draft
+  }
+
   async function commit() {
-    if (!valid || busy) return
+    if (!valid || busy || saving.current) return
+    saving.current = true
     setBusy(true)
     setError('')
+    let id: string
     try {
-      // Avoid encoding a stale edit. The write transaction checks again to
-      // cover a concurrent save during the render.
+      // The write transaction also checks for concurrent changes during rendering.
       await checkVersion?.()
-      const finish = edit && scaleReceiptEdit(edit, 1 / canvas.width, 1 / canvas.height)
-      const display: AssetDraft[] = []
-      if (rotated.renderPages) {
-        for (const page of rotated.renderPages(finish)) {
-          try { display.push(await encodeReceiptImage(page, 'composite')) }
-          finally { page.width = page.height = 1 }
-        }
-      } else display.push(await encodeReceiptImage(preview, long ? 'composite' : 'corrected'))
-      const id = await save({ display, thumbnail: await receiptThumbnail(preview), finish })
-      window.location.replace('?view=receipts&receipt=' + encodeURIComponent(id))
+      id = saveInfo && !imageChanged ? await saveInfo() : await save(await prepare())
     } catch (e) {
       setError(e instanceof ReceiptConflict ? e.message : '保存できませんでした。調整内容を保持しています。もう一度保存してください。')
+      saving.current = false
       setBusy(false)
+      return
     }
+    onSaved(id)
   }
 
   return <main className="p07">
     <h1>{title}</h1>
+    {saveInfo && <p>入力したレシート情報も一緒に保存します。</p>}
     {busy ? <p role="status">画像を処理しています</p> : editing ?
       <ReceiptEditor key={String(straight.enabled)} straight={turns === 0 ? straight.control : undefined}
         saveCurrent={setEdit} diagnostics={new URLSearchParams(window.location.search).get('diagnostics') === '1'} image={canvas} initial={initial} saved={edit} autoCrop={Boolean(choose) || base !== source}
@@ -103,7 +127,7 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
         {!valid && <p role="alert">切り抜き枠の中に画像を戻してください。</p>}
         {error && <p role="alert">{error}</p>}
         <div className="p07-actions">
-          <a href={cancel}>保存せず戻る</a>
+          <a href={cancel} onClick={saveInfo ? event => { event.preventDefault(); back() } : undefined}>保存せず戻る</a>
           <button type="button" className="p07-primary" disabled={!valid} onClick={() => void commit()}>レシートを保存</button>
         </div>
       </>}
@@ -111,6 +135,7 @@ export function ImageAdjustment({ source, save, cancel, original, title, choose,
 }
 
 export function EditReceipt({ id }: { id: string }) {
+  const { info } = useRoute()
   const [data, setData] = useState<{ detail: Detail; source: Source }>()
   const [error, setError] = useState(false)
   const cancel = '?view=receipts&receipt=' + encodeURIComponent(id)
@@ -127,18 +152,22 @@ export function EditReceipt({ id }: { id: string }) {
     <a href={cancel}>詳細に戻る</a></> : <p role="status">画像を読み込んでいます</p>}</main>
   const { detail, source } = data
   const recipe = detail.version!.recipe
+  const base = info?.base ?? detail.receipt
   return <ImageAdjustment title="画像を編集" source={source} cancel={cancel} long={detail.receipt.originalAssetIds.length > 1}
     checkVersion={async () => {
       const latest = (await getReceipt(id))?.receipt
-      if (latest?.datasetId !== detail.receipt.datasetId || latest.revision !== detail.receipt.revision) {
+      if (latest?.datasetId !== base.datasetId || latest.revision !== base.revision
+        || latest.trashRevision !== base.trashRevision || latest.currentImageVersionId !== base.currentImageVersionId) {
         throw new ReceiptConflict('別のタブで変更されました。詳細に戻って最新の内容を確認してください。')
       }
     }}
     original={detail.receipt.originalAssetIds.length === 1 || recipe.kind === 'capture'
       ? () => loadSource(detail, true) : undefined}
-    save={async ({ display, thumbnail, finish }) => {
-      await reviseImage(detail.receipt, { display, thumbnail, imageVersionId: crypto.randomUUID(),
-        recipe: recipe.kind === 'capture' ? { ...recipe, finish } : recipe })
+    saveInfo={info && (async () => (await updateReceipt(base, info.fields)).receiptId)}
+    onSaved={savedReceiptEdit}
+    save={async ({ display, thumbnail, finish, imageVersionId }) => {
+      await reviseImage(base, { display, thumbnail, imageVersionId,
+        recipe: recipe.kind === 'capture' ? { ...recipe, finish } : recipe }, info?.fields)
       return id
     }} />
 }

@@ -7,6 +7,16 @@ export type Snapshot = {
   versions: ImageVersion[]
   assets: Asset[]
   categories: Category[]
+  ledger?: [string, string][]
+}
+
+// Filter by ownership before partitioning. Keep unrelated orphan checks intact.
+export function backupContents(data: Snapshot): Snapshot {
+  const trash = new Set(data.receipts.filter(r => r.trashedAt).map(r => r.receiptId))
+  if (!trash.size) return data
+  const included = (item: { receiptId: string }) => !trash.has(item.receiptId)
+  return { ...data, receipts: data.receipts.filter(included), versions: data.versions.filter(included),
+    assets: data.assets.filter(included) }
 }
 
 function openExisting() {
@@ -28,21 +38,28 @@ function openExisting() {
 }
 
 // One read-only snapshot. Keep Blob references, never load all image bytes into JS.
-export async function snapshot(): Promise<Snapshot | null> {
+export async function snapshot(staged?: ActiveDataset): Promise<Snapshot | null> {
   const db = await openExisting()
   if (!db) return null
   try {
-    return await new Promise<Snapshot>((resolve, reject) => {
+    return await new Promise<Snapshot | null>((resolve, reject) => {
       const tx = db.transaction(['meta', 'receipts', 'categories', 'imageVersions', 'imageAssets'], 'readonly')
       const meta = tx.objectStore('meta').get('activeDataset')
+      const ledger = tx.objectStore('meta').get('restoreLedger')
       tx.onabort = () => reject(tx.error ?? new Error('保存領域を確認できません。'))
       meta.onsuccess = () => {
-        const active: ActiveDataset = meta.result
+        const active: ActiveDataset = staged ?? meta.result
+        if (active?.pendingAudit && !staged) {
+          tx.oncomplete = () => {
+            void import('./restore').then(m => m.auditRestore(active)).then(() => snapshot()).then(resolve, reject)
+          }
+          return
+        }
         if (!active?.datasetId || !Number.isSafeInteger(active.revision)) return tx.abort()
         const range = IDBKeyRange.bound([active.datasetId], [active.datasetId, []])
         const [receipts, categories, versions, assets] = ['receipts', 'categories', 'imageVersions', 'imageAssets']
           .map(name => tx.objectStore(name).getAll(range))
-        tx.oncomplete = () => resolve({ active, receipts: receipts.result, categories: categories.result,
+        tx.oncomplete = () => resolve({ active, ledger: ledger.result?.entries, receipts: receipts.result, categories: categories.result,
           versions: versions.result, assets: assets.result })
       }
     })

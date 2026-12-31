@@ -1,3 +1,4 @@
+import { savedNewReceipt, useProtection } from '../app/navigation'
 import { useRef, useState } from 'react'
 import { correctSingleImage } from '../prototype/p07/ShortReceipt'
 import { ImageAdjustment } from './EditReceipt'
@@ -16,13 +17,14 @@ async function prepareFile(file: File) {
   const { image, width, height } = await decodeImage(blob)
   const original: AssetDraft = { assetId: crypto.randomUUID(), blob, width, height, role: 'original' }
   const corrected = correctSingleImage({ image })
-  return { original, image, source: displaySource([corrected.canvas]), rect: corrected.outline ? corrected.rect : undefined }
+  return { receiptId: crypto.randomUUID(), original, image, source: displaySource([corrected.canvas]), rect: corrected.outline ? corrected.rect : undefined }
 }
 
 export function ImportReceipt() {
   const picker = useRef<HTMLInputElement>(null)
   const [data, setData] = useState<Awaited<ReturnType<typeof prepareFile>>>()
   const [busy, setBusy] = useState(false)
+  useProtection(false, busy)
   const [error, setError] = useState('')
   async function select(file?: File) {
     if (!file || busy) return
@@ -45,10 +47,10 @@ export function ImportReceipt() {
     {busy && <p role="status">画像を読み込んでいます</p>}
     {data ? <div inert={busy}>
       <ImageAdjustment key={data.original.assetId} source={data.source} rect={data.rect} title="取り込む画像を確認"
-        cancel="?view=receipts" choose={choose} original={async () => displaySource([data.image])}
-        save={async ({ display, thumbnail, finish }) => {
+        cancel="?view=receipts" choose={choose} onSaved={savedNewReceipt} original={async () => displaySource([data.image])}
+        save={async ({ display, thumbnail, finish, imageVersionId }) => {
           const receipt = await saveReceipt({
-            receiptId: crypto.randomUUID(), imageVersionId: crypto.randomUUID(),
+            receiptId: data.receiptId, imageVersionId,
             fields: { purchaseDate: null, merchant: null, memo: null, totalYen: null },
             sources: [data.original], display, thumbnail, recipe: { kind: 'capture', imported: true, finish, seams: [] },
           })

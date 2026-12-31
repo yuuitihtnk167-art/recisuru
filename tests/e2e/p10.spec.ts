@@ -67,6 +67,7 @@ test('紙端のない3区間で印字の倍率・回転を補い、継ぎ目の�
   await expect(page.getByRole('img', { name: '前の区間の下端' })).toBeVisible()
   await page.getByRole('button', { name: '継ぎ目一覧に戻る' }).click()
   await page.getByRole('button', { name: 'レシートを保存', exact: true }).click()
+  await page.locator('.receipt-card').first().click()
   await expect(page.getByRole('img', { name: '閲覧用レシート', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '原本', exact: true }).click()
   await expect(page.getByLabel('原本の区間').locator('option')).toHaveCount(3)
@@ -127,6 +128,7 @@ test('画像の上限を超える長尺を共通画面で切り抜き、印字�
   await page.getByRole('button', { name: '仕上がりを確認', exact: true }).click()
   expect(Number(await preview.getAttribute('width'))).toBeLessThan(before)
   await page.getByRole('button', { name: 'レシートを保存', exact: true }).click()
+  await page.locator('.receipt-card').first().click()
   await expect(page.getByRole('img', { name: '閲覧用レシート 1', exact: true })).toBeVisible()
   const output = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {

@@ -54,6 +54,9 @@ test('オフライン起動後も短尺の撮影原本と調整後の画像を�
   await page.getByRole('button', { name: '仕上がりを確認', exact: true }).click()
   const expectedHeight = await page.getByRole('img', { name: 'レシートの仕上がり', exact: true }).locator('canvas').getAttribute('height')
   await page.getByRole('button', { name: 'レシートを保存', exact: true }).click()
+  await expect(page).toHaveURL(/\?view=receipts$/)
+  await expect(page.locator('.receipt-card').first()).toContainText('保存しました')
+  await page.locator('.receipt-card').first().click()
   await expect(page.getByRole('heading', { name: 'レシート詳細', exact: true })).toBeVisible()
   const url = page.url()
   const stored = await snapshot(page)
@@ -72,7 +75,7 @@ test('オフライン起動後も短尺の撮影原本と調整後の画像を�
 test('長尺の保存失敗後に仕上がりを保持し、再試行で区間順どおり原本を保存する', async ({ page }) => {
   await page.addInitScript(installLongGeometryCamera)
   await page.goto('/?view=receipts')
-  await register(page, '既存の保存済みレシート')
+  await register(page, '既存の保存済みレシート', 'short', '2026-12-01')
   await page.getByRole('button', { name: '一覧に戻る', exact: true }).click()
   const existing = await snapshot(page)
   await page.getByRole('link', { name: 'レシートを撮影', exact: true }).click()
@@ -95,10 +98,13 @@ test('長尺の保存失敗後に仕上がりを保持し、再試行で区間�
   })
   const save = page.getByRole('button', { name: 'レシートを保存', exact: true })
   await save.click()
-  await expect(page.getByRole('alert')).toContainText('撮影画像と仕上がりは保持されています')
+  await expect(page.getByRole('alert')).toContainText('保存できませんでした')
   await expect(composed).toHaveAttribute('height', height!)
   expect(await snapshot(page)).toEqual(existing)
-  await save.click()
+  await save.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
+  await expect(page).toHaveURL(/\?view=receipts$/)
+  await expect(page.locator('.receipt-card').first()).toContainText('保存しました')
+  await page.locator('.receipt-card').first().click()
   await expect(page.getByRole('heading', { name: 'レシート詳細', exact: true })).toBeVisible()
   await expect(page.getByRole('img', { name: '閲覧用レシート', exact: true })).toHaveAttribute('height', height!)
   const after = await snapshot(page)
@@ -109,4 +115,68 @@ test('長尺の保存失敗後に仕上がりを保持し、再試行で区間�
   await expect(page.getByRole('img', { name: '原本 1', exact: true })).toBeVisible()
   await page.getByLabel('原本の区間').selectOption('1')
   await expect(page.getByRole('img', { name: '原本 2', exact: true })).toBeVisible()
+})
+
+test('保存確定後の一覧読込失敗は再保存せず回復し、通知が消えた後の戻るでホームに移る', async ({ page }) => {
+  await page.addInitScript(installShortCamera)
+  await page.goto('/?view=receipts')
+  await register(page, '購入日あり', 'short', '2026-12-01')
+  await page.getByRole('button', { name: '一覧に戻る', exact: true }).click()
+  await page.getByRole('link', { name: 'レシートを撮影' }).click()
+  for (const name of ['カメラを開く', '撮影', '撮影を完了']) {
+    await page.getByRole('button', { name, exact: true }).click()
+  }
+  await page.evaluate(() => {
+    const getAll = IDBIndex.prototype.getAll
+    IDBIndex.prototype.getAll = function () {
+      IDBIndex.prototype.getAll = getAll
+      throw new Error('一覧の取得失敗')
+    }
+  })
+  await page.getByRole('button', { name: 'レシートを保存' }).click()
+  await expect(page.getByRole('alert')).toContainText('保存は完了しました')
+  const before = await snapshot(page)
+  expect(before.receipts).toHaveLength(2)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  await page.getByText('再読み込み', { exact: true }).click()
+  const first = page.locator('.receipt-card').first()
+  await expect(first.getByText('保存しました')).toBeInViewport()
+  await expect(page.getByText('保存しました')).toHaveCount(0, { timeout: 6000 })
+  await expect(first).toContainText('購入日未入力')
+  expect(await snapshot(page)).toEqual(before)
+  for (const order of ['oldest', 'newest', 'saved']) {
+    await page.getByLabel('並び順').selectOption(order)
+    await expect(first).toContainText(order === 'saved' ? '購入日未入力' : '購入日あり')
+  }
+  await page.goBack()
+  await expect(page).toHaveURL('/')
+})
+
+test('通常撮影で登録要求成功後にトランザクションが中断しても一覧には戻らない', async ({ page }) => {
+  await page.addInitScript(installShortCamera)
+  await page.goto('/?view=capture')
+  for (const name of ['カメラを開く', '撮影', '撮影を完了']) {
+    await page.getByRole('button', { name, exact: true }).click()
+  }
+  await page.evaluate(() => {
+    const add = IDBObjectStore.prototype.add
+    IDBObjectStore.prototype.add = function (...args) {
+      const result = add.apply(this, args)
+      if (this.name === 'receipts') {
+        IDBObjectStore.prototype.add = add
+        result.addEventListener('success', () => this.transaction.abort())
+      }
+      return result
+    }
+  })
+  const save = page.getByRole('button', { name: 'レシートを保存' })
+  await save.click()
+  await expect(page.getByRole('alert')).toContainText('保存できませんでした')
+  await expect(page).toHaveURL(/view=capture/)
+  await expect(save).toBeEnabled()
+  expect((await snapshot(page)).receipts).toHaveLength(0)
+  await save.click()
+  await expect(page.locator('.receipt-card').first()).toContainText('保存しました')
+  expect((await snapshot(page)).receipts).toHaveLength(1)
 })

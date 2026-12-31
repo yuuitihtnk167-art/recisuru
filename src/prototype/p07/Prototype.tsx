@@ -1,3 +1,4 @@
+import { savedNewReceipt, useLocalBack, useProtection } from '../../app/navigation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createQualityCheck, initialGuide } from './captureQuality'
@@ -52,7 +53,6 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
   const [saveError, setSaveError] = useState('')
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
-  const leaveCommitted = useRef(false)
   const [copied, setCopied] = useState(false)
   const [guide, setGuide] = useState(initialGuide)
   const [readingHistory, setReadingHistory] = useState<CaptureDiagnostics[]>([])
@@ -120,14 +120,9 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
   const canFinish = !appliedFinish || Boolean(finishSource && hasImageInReceiptCrop(finishSource, appliedFinish))
   const hasUnsavedCapture = Boolean(pending) || shots.length > 0
 
-  useEffect(() => {
-    if (!onSave || !hasUnsavedCapture) return
-    function preventLoss(event: BeforeUnloadEvent) {
-      if (!leaveCommitted.current) event.preventDefault()
-    }
-    window.addEventListener('beforeunload', preventLoss)
-    return () => window.removeEventListener('beforeunload', preventLoss)
-  }, [onSave, hasUnsavedCapture])
+  useProtection(Boolean(onSave && hasUnsavedCapture), saving)
+  useLocalBack(actualSize && !finishing && !shooting && !pending, () => setActualSize(false))
+  useLocalBack(shooting, () => { setShooting(false); setReplacement(null) })
 
   useEffect(() => {
     if (!shooting || !camera.width) return
@@ -286,19 +281,19 @@ export function Prototype({ onSave }: { onSave?: (capture: FinishedCapture) => P
     savingRef.current = true
     setSaving(true)
     setSaveError('')
+    let receiptId: string
     try {
       const renderPages = straight.source?.renderPages
-      const destination = await onSave({ originals: shots.map((shot) => shot.image), image: finished, guideWidth: frameWidth,
+      receiptId = await onSave({ originals: shots.map((shot) => shot.image), image: finished, guideWidth: frameWidth,
         finish: finishEdit, seams: resolvedSeams.map((seam) => seam.adjustment),
         displayPages: renderPages ? () => renderPages(finishEdit) : undefined })
-      leaveCommitted.current = true
-      window.location.replace(destination)
     } catch {
       savingRef.current = false
-      leaveCommitted.current = false
       setSaving(false)
-      setSaveError('保存できませんでした。撮影画像と仕上がりは保持されています。もう一度「レシートを保存」を押してください。')
+      setSaveError('保存できませんでした。画像と調整内容は残っています。もう一度保存してください。')
+      return
     }
+    savedNewReceipt(receiptId)
   }
 
   const metrics = [

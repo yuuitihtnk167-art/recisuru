@@ -3,7 +3,7 @@ import { register } from './p08Fixture'
 
 test('短尺と長尺を保存し、再起動後に同じID・画像・原本をオフラインで開く', async ({ page, context }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'レシート一覧' }).click()
+  await page.getByRole('link', { name: '保存したレシートを見る' }).click()
   await expect(page.getByText('レシートはまだありません。')).toBeVisible()
   await register(page, '港の文具店', 'short', '', '0')
   const shortUrl = page.url()
@@ -45,6 +45,7 @@ test('容量不足で書き込みを取り消し、既存データと入力を�
       return add.apply(this, args)
     }
   })
+  await page.getByText('試験用ツール').click()
   await page.getByRole('button', { name: 'サンプルを登録', exact: true }).click()
   await page.getByLabel('店舗名', { exact: true }).fill('再試行する店舗')
   await page.getByRole('button', { name: '保存', exact: true }).click()
@@ -73,9 +74,10 @@ test('別タブの編集を検出し、確定内容と競合した入力を保�
   await register(page, '元の店舗', 'long')
   const second = await context.newPage()
   await second.goto(page.url())
-  for (const tab of [page, second]) await tab.getByRole('button', { name: '管理情報を編集' }).click()
+  for (const tab of [page, second]) await tab.getByRole('button', { name: '情報を編集' }).click()
   await page.getByLabel('店舗名', { exact: true }).fill('先に保存した店舗')
   await page.getByRole('button', { name: '保存', exact: true }).click()
+  await page.locator('.receipt-card').filter({ hasText: '保存しました' }).click()
   await expect(page.getByRole('heading', { name: '先に保存した店舗' })).toBeVisible()
   await second.getByLabel('店舗名', { exact: true }).fill('後から入力した店舗')
   await second.getByRole('button', { name: '保存', exact: true }).click()
@@ -85,6 +87,7 @@ test('別タブの編集を検出し、確定内容と競合した入力を保�
   await expect(second.getByText('先に保存した店舗', { exact: true })).toBeVisible()
   await second.getByRole('button', { name: '入力を保持して編集を続ける' }).click()
   await second.getByRole('button', { name: '保存', exact: true }).click()
+  await second.locator('.receipt-card').filter({ hasText: '保存しました' }).click()
   await expect(second.getByRole('heading', { name: '後から入力した店舗' })).toBeVisible()
   await expect(second.getByRole('img', { name: '閲覧用レシート' })).toHaveAttribute('height', '1468')
 })

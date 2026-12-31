@@ -35,7 +35,7 @@ export function CaptureReceipt() {
     const draft = unchanged ? cached.draft : await prepareCapture(input)
     prepared.current.set(input.image, { originals: input.originals, draft })
     const receipt = await saveReceipt(draft)
-    return `?view=receipts&receipt=${encodeURIComponent(receipt.receiptId)}`
+    return receipt.receiptId
   }
 
   return <Prototype onSave={save} />

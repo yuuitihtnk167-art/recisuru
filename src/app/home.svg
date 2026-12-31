@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" fill="none">
+<circle cx="183" cy="115" r="100" fill="#eaf6ff"/><g transform="rotate(13 200 100)">
+<rect x="162" y="38" width="115" height="167" rx="6" fill="#5587bc" opacity=".25"/>
+<path fill="white" d="M150 30h118v155l-10-7-10 7-10-7-10 7-10-7-10 7-10-7-10 7-10-7-10 7-8-7-10 7z"/>
+<path d="M190 53h38M169 89h39m19 0h23m-81 19h30m28 0h23m-81 19h47m11 0h23" stroke="#527494" stroke-width="6" stroke-linecap="round"/>
+<path d="M166 69h86m-86 75h86" stroke="#7fa1c3" stroke-dasharray="5 3" stroke-width="3"/></g>
+<g transform="rotate(-10 125 116)"><rect x="66" y="79" width="120" height="88" rx="19" fill="#123966"/><path d="M97 82l9-16h40l9 16" fill="#123966"/><rect x="66" y="86" width="120" height="72" rx="15" fill="#1264c9"/><circle cx="126" cy="122" r="32" fill="white"/><circle cx="126" cy="122" r="24" fill="#123966"/><circle cx="126" cy="122" r="15" fill="#3482dd"/><circle cx="133" cy="115" r="6" fill="white"/><rect x="78" y="97" width="14" height="8" rx="3" fill="#ffe197"/></g>
+<path d="M67 25v32M51 41h32m210 86v22m-11-11h22" stroke="white" stroke-width="6" stroke-linecap="round"/></svg>
